@@ -247,8 +247,15 @@ def _wire_ship(monkeypatch: pytest.MonkeyPatch, order: list[str], *, gh: str | N
     monkeypatch.setattr(ship_cmd, "git_head", lambda: "abc")
     monkeypatch.setattr(ship_cmd, "git_branch", lambda: "main")
     monkeypatch.setattr(ship_cmd, "gate_on_ci", _gate_recorder(order))
-    monkeypatch.setattr(ship_cmd, "workflow_runs_on_release", lambda _name, _dir: release_runs)
-    monkeypatch.setattr(ship_cmd, "run_ids", lambda _workflow: frozenset({"old"}))
+
+    def _runs_on_release(_name: str, _workflows_dir: Path) -> bool:
+        return release_runs
+
+    def _run_ids(_workflow: str) -> frozenset[str]:
+        return frozenset({"old"})
+
+    monkeypatch.setattr(ship_cmd, "workflow_runs_on_release", _runs_on_release)
+    monkeypatch.setattr(ship_cmd, "run_ids", _run_ids)
 
     def _dispatch(workflow: str, *, ref: str) -> bool:
         order.append(f"dispatch:{workflow}@{ref}")
