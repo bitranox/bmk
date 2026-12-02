@@ -416,10 +416,10 @@ rel r: _ensure_bmk
 	$(BMK) release $(ARGS)
 
 # ship stays UNQUOTED although it does take a commit message, because unlike commit/push it
-# also takes options (--ci-workflow, --release-workflow); one quoted word would swallow them.
+# also takes options (--ci, --ci-workflow, --release-workflow); one quoted word would swallow them.
 # So give ship its message via MSG="..." (the env channel) and keep ARGS for its flags.
 .PHONY: ship sh
-ship: _ensure_bmk  ## Push, wait for CI, release, wait for release CI (CI-gated) [alias: sh]
+ship: _ensure_bmk  ## Push, release, wait for the tag-triggered release workflow (ARGS=--ci: dispatch CI first) [alias: sh]
 	$(BMK) ship $(ARGS)
 sh: _ensure_bmk
 	$(BMK) ship $(ARGS)

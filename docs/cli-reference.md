@@ -488,18 +488,27 @@ bmk info
 
 ### ship
 
-Push, wait for CI, release, wait for the release CI. The whole cut, gated on CI actually
-going green rather than on hope.
+Push, release, and wait for the release workflow. The local gate that `push` runs (`make test`:
+Linux, plus Windows when `[tool.ci].os` lists it) is the release gate; GitHub CI does not run on
+a push, and `ship` waits for it only when `--ci` asks for a dispatched run. After the tag, `ship`
+waits for the workflow named by `--release-workflow` only when that workflow starts on a tag push
+or a release event (the public template's PyPI publish); a dispatch-only release workflow is not
+waited for.
 
 ```bash
 bmk ship                                     # or: make ship / make sh
+bmk ship --ci                                # dispatch CI on the pushed branch, wait, then release
 bmk ship --ci-workflow CI --release-workflow Release
 ```
 
-| Option               | Description                             |
-|----------------------|-----------------------------------------|
-| `--ci-workflow`      | Workflow name to gate on after the push |
-| `--release-workflow` | Workflow name to gate on after the tag  |
+| Option               | Description                                                           |
+|----------------------|-----------------------------------------------------------------------|
+| `--ci`               | Dispatch the CI workflow and wait for it to pass before the tag       |
+| `--ci-workflow`      | Workflow name `--ci` dispatches                                       |
+| `--release-workflow` | Workflow to wait for after the tag, when it starts on the release tag |
+
+The waits need the GitHub CLI (`gh`). Without it `ship` still pushes and releases and says the
+release workflow was not watched; `--ci` without `gh` is refused before anything is pushed.
 
 `ship` takes a commit message like `push` does. Give it via `MSG="..."` from make, not
 `ARGS=`, since `ship` also takes the options above.

@@ -1,4 +1,4 @@
-"""Tests for ship command helpers: the gh workflow-run lookup (orjson parsing)."""
+"""Tests for the ship command: the release sequence, the optional CI dispatch, and the gh lookups."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from bmk.adapters.cli.exit_codes import ExitCode
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from pathlib import Path
 
 _RUNS_JSON = (
     '[{"databaseId": 123, "workflowName": "CI", "event": "push", "headSha": "abc"},'
@@ -158,7 +159,7 @@ def test_find_run_id_with_no_event_filter_takes_any_event(monkeypatch: pytest.Mo
 
 @pytest.mark.os_agnostic
 def test_gh_run_event_values_are_the_strings_gh_reports() -> None:
-    assert [event.value for event in GhRunEvent] == ["push", "release"]
+    assert [event.value for event in GhRunEvent] == ["push", "release", "workflow_dispatch"]
     assert all(type(event.value) is str for event in GhRunEvent)
 
 
@@ -229,32 +230,220 @@ def test_gate_on_ci_passes_when_run_succeeds(monkeypatch: pytest.MonkeyPatch) ->
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.os_agnostic
-def test_run_ship_gh_missing_runs_push_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No gh -> push only, and release is never reached (the manual-CI degrade path)."""
-    order: list[str] = []
-    monkeypatch.setattr(ship_cmd.shutil, "which", _which(None))
-    monkeypatch.setattr("bmk.adapters.cli.commands.push_cmd.run_push", _record(order, "push"))
-    monkeypatch.setattr("bmk.adapters.cli.commands.release_cmd.run_release", _record(order, "release"))
-    ship_cmd.run_ship(("msg",), "CI", "Release")
-    assert order == ["push"]
+def _gate_recorder(order: list[str]) -> Callable[..., None]:
+    """A gate_on_ci stand-in that records ``gate:<label>:<event>``."""
+
+    def _gate(_workflow: str, *, label: str, event: GhRunEvent | None, **_kwargs: object) -> None:
+        order.append(f"gate:{label}:{event.value if event else 'any'}")
+
+    return _gate
 
 
-@pytest.mark.os_agnostic
-def test_run_ship_full_sequence_in_order(monkeypatch: pytest.MonkeyPatch) -> None:
-    """gh present -> push, gate CI, release, gate release, in that exact order."""
-    order: list[str] = []
-    monkeypatch.setattr(ship_cmd.shutil, "which", _which("/usr/bin/gh"))
+def _wire_ship(monkeypatch: pytest.MonkeyPatch, order: list[str], *, gh: str | None, release_runs: bool) -> None:
+    """Replace every outside effect of run_ship with a recorder appending to ``order``."""
+    monkeypatch.setattr(ship_cmd.shutil, "which", _which(gh))
     monkeypatch.setattr("bmk.adapters.cli.commands.push_cmd.run_push", _record(order, "push"))
     monkeypatch.setattr("bmk.adapters.cli.commands.release_cmd.run_release", _record(order, "release"))
     monkeypatch.setattr(ship_cmd, "git_head", lambda: "abc")
+    monkeypatch.setattr(ship_cmd, "git_branch", lambda: "main")
+    monkeypatch.setattr(ship_cmd, "gate_on_ci", _gate_recorder(order))
+    monkeypatch.setattr(ship_cmd, "workflow_runs_on_release", lambda _name, _dir: release_runs)
+    monkeypatch.setattr(ship_cmd, "run_ids", lambda _workflow: frozenset({"old"}))
 
-    def _gate(_workflow: str, *, label: str, **_kwargs: object) -> None:
-        order.append(f"gate:{label}")
+    def _dispatch(workflow: str, *, ref: str) -> bool:
+        order.append(f"dispatch:{workflow}@{ref}")
+        return True
+
+    monkeypatch.setattr(ship_cmd, "dispatch_workflow", _dispatch)
+
+
+@pytest.mark.os_agnostic
+def test_run_ship_waits_for_no_ci_run_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The local gate gates the release: push, release, then only the tag-triggered publish."""
+    order: list[str] = []
+    _wire_ship(monkeypatch, order, gh="/usr/bin/gh", release_runs=True)
+    ship_cmd.run_ship((), "CI", "Release", run_ci=False)
+    assert order == ["push", "release", "gate:release:any"]
+
+
+@pytest.mark.os_agnostic
+def test_run_ship_skips_the_release_wait_when_no_workflow_runs_on_the_tag(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dispatch-only Release workflow never starts on the tag, so waiting for it would time out."""
+    order: list[str] = []
+    _wire_ship(monkeypatch, order, gh="/usr/bin/gh", release_runs=False)
+    ship_cmd.run_ship((), "CI", "Release", run_ci=False)
+    assert order == ["push", "release"]
+
+
+@pytest.mark.os_agnostic
+def test_run_ship_with_ci_dispatches_and_gates_before_the_release(monkeypatch: pytest.MonkeyPatch) -> None:
+    order: list[str] = []
+    _wire_ship(monkeypatch, order, gh="/usr/bin/gh", release_runs=True)
+    ship_cmd.run_ship(("msg",), "CI", "Release", run_ci=True)
+    assert order == ["push", "dispatch:CI@main", "gate:CI:workflow_dispatch", "release", "gate:release:any"]
+
+
+@pytest.mark.os_agnostic
+def test_run_ship_with_ci_ignores_runs_that_existed_before_the_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, object] = {}
+    _wire_ship(monkeypatch, [], gh="/usr/bin/gh", release_runs=False)
+
+    def _gate(_workflow: str, **kwargs: object) -> None:
+        seen.update(kwargs)
 
     monkeypatch.setattr(ship_cmd, "gate_on_ci", _gate)
-    ship_cmd.run_ship((), "CI", "Release")
-    assert order == ["push", "gate:CI", "release", "gate:release"]
+    ship_cmd.run_ship((), "CI", "Release", run_ci=True)
+    assert seen["skip_ids"] == frozenset({"old"})
+
+
+@pytest.mark.os_agnostic
+def test_run_ship_without_gh_pushes_and_releases_without_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Release needs no gh, so ship still releases; only the workflow wait is skipped."""
+    order: list[str] = []
+    _wire_ship(monkeypatch, order, gh=None, release_runs=True)
+    ship_cmd.run_ship(("msg",), "CI", "Release", run_ci=False)
+    assert order == ["push", "release"]
+
+
+@pytest.mark.os_agnostic
+def test_run_ship_with_ci_but_no_gh_refuses_before_pushing(monkeypatch: pytest.MonkeyPatch) -> None:
+    order: list[str] = []
+    _wire_ship(monkeypatch, order, gh=None, release_runs=True)
+    with click.Context(ship_cmd.cli_ship).scope(), pytest.raises(click.exceptions.Exit) as exited:
+        ship_cmd.run_ship((), "CI", "Release", run_ci=True)
+    assert exited.value.exit_code == ExitCode.GENERAL_ERROR
+    assert order == []
+
+
+@pytest.mark.os_agnostic
+def test_run_ship_stops_when_the_dispatch_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    order: list[str] = []
+    _wire_ship(monkeypatch, order, gh="/usr/bin/gh", release_runs=True)
+
+    def _refused(_workflow: str, *, ref: str) -> bool:
+        del ref
+        return False
+
+    monkeypatch.setattr(ship_cmd, "dispatch_workflow", _refused)
+    with click.Context(ship_cmd.cli_ship).scope(), pytest.raises(click.exceptions.Exit) as exited:
+        ship_cmd.run_ship((), "CI", "Release", run_ci=True)
+    assert exited.value.exit_code == ExitCode.GENERAL_ERROR
+    assert order == ["push"]
+
+
+# ---------------------------------------------------------------------------
+# workflow_runs_on_release: does the named workflow start on the release tag?
+# ---------------------------------------------------------------------------
+
+
+def _workflow(tmp_path: Path, filename: str, text: str) -> Path:
+    workflows = tmp_path / ".github" / "workflows"
+    workflows.mkdir(parents=True, exist_ok=True)
+    (workflows / filename).write_text(text, encoding="utf-8")
+    return workflows
+
+
+@pytest.mark.os_agnostic
+def test_tag_push_trigger_counts(tmp_path: Path) -> None:
+    text = "name: Release\non:\n  push:\n    tags: ['v*']\n  workflow_dispatch:\n"
+    assert ship_cmd.workflow_runs_on_release("Release", _workflow(tmp_path, "rel.yml", text)) is True
+
+
+@pytest.mark.os_agnostic
+def test_release_event_trigger_counts(tmp_path: Path) -> None:
+    text = "name: Release\non:\n  release:\n    types: [published]\n"
+    assert ship_cmd.workflow_runs_on_release("Release", _workflow(tmp_path, "rel.yaml", text)) is True
+
+
+@pytest.mark.os_agnostic
+def test_list_and_string_trigger_forms_count(tmp_path: Path) -> None:
+    workflows = _workflow(tmp_path, "a.yml", "name: A\non: [release, workflow_dispatch]\n")
+    _workflow(tmp_path, "b.yml", "name: B\non: release\n")
+    assert ship_cmd.workflow_runs_on_release("A", workflows) is True
+    assert ship_cmd.workflow_runs_on_release("B", workflows) is True
+
+
+@pytest.mark.os_agnostic
+def test_dispatch_only_workflow_does_not_count(tmp_path: Path) -> None:
+    text = "name: Release\non:\n  workflow_dispatch: {}\n"
+    assert ship_cmd.workflow_runs_on_release("Release", _workflow(tmp_path, "rel.yml", text)) is False
+
+
+@pytest.mark.os_agnostic
+def test_branch_push_without_tags_does_not_count(tmp_path: Path) -> None:
+    text = "name: Release\non:\n  push:\n    branches: [main]\n"
+    assert ship_cmd.workflow_runs_on_release("Release", _workflow(tmp_path, "rel.yml", text)) is False
+
+
+@pytest.mark.os_agnostic
+def test_only_the_named_workflow_is_read(tmp_path: Path) -> None:
+    workflows = _workflow(tmp_path, "ci.yml", "name: CI\non:\n  push:\n    tags: ['v*']\n")
+    _workflow(tmp_path, "rel.yml", "name: Release\non:\n  workflow_dispatch:\n")
+    assert ship_cmd.workflow_runs_on_release("Release", workflows) is False
+
+
+@pytest.mark.os_agnostic
+def test_missing_dir_and_broken_yaml_do_not_count(tmp_path: Path) -> None:
+    assert ship_cmd.workflow_runs_on_release("Release", tmp_path / "absent") is False
+    workflows = _workflow(tmp_path, "bad.yml", "name: Release\non: [unclosed\n")
+    assert ship_cmd.workflow_runs_on_release("Release", workflows) is False
+
+
+@pytest.mark.os_agnostic
+def test_the_shipped_public_and_private_release_templates() -> None:
+    """The two real template shapes: tag-triggered public publish, dispatch-only private build."""
+    public = "name: Release\non:\n  push:\n    tags:\n      - 'v*'\n  workflow_dispatch:\n"
+    private = "name: Release\n\non:\n  workflow_dispatch: {}\n\njobs:\n  b:\n    runs-on: x\n"
+    assert ship_cmd.release_triggers_from_text(public) is True
+    assert ship_cmd.release_triggers_from_text(private) is False
+
+
+# ---------------------------------------------------------------------------
+# dispatch_workflow / run_ids / git_branch / find_run_id skip_ids
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.os_agnostic
+def test_dispatch_workflow_runs_gh_workflow_run_on_the_ref(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def _run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(argv)
+        return subprocess.CompletedProcess(args=argv, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(ship_cmd.subprocess, "run", _run)
+    assert ship_cmd.dispatch_workflow("CI", ref="main") is True
+    assert calls == [["gh", "workflow", "run", "CI", "--ref", "main"]]
+
+
+@pytest.mark.os_agnostic
+def test_dispatch_workflow_false_on_gh_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ship_cmd.subprocess, "run", _fake_gh("", returncode=1))
+    assert ship_cmd.dispatch_workflow("CI", ref="main") is False
+
+
+@pytest.mark.os_agnostic
+def test_run_ids_lists_the_workflow_s_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ship_cmd.subprocess, "run", _fake_gh(_RUNS_JSON))
+    assert ship_cmd.run_ids("CI") == frozenset({"123"})
+
+
+@pytest.mark.os_agnostic
+def test_run_ids_empty_when_gh_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ship_cmd.subprocess, "run", _fake_gh("", returncode=1))
+    assert ship_cmd.run_ids("CI") == frozenset()
+
+
+@pytest.mark.os_agnostic
+def test_git_branch_returns_the_branch(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ship_cmd.subprocess, "run", _fake_gh("main\n"))
+    assert ship_cmd.git_branch() == "main"
+
+
+@pytest.mark.os_agnostic
+def test_find_run_id_skips_listed_ids(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ship_cmd.subprocess, "run", _fake_gh(_RUNS_WITH_OTHER_EVENTS_JSON))
+    assert find_run_id("CI", event=None, head_sha="abc", skip_ids=frozenset({"301"})) == "302"
 
 
 @pytest.mark.os_agnostic
@@ -265,3 +454,4 @@ def test_cli_ship_help_lists_workflow_options() -> None:
     assert result.exit_code == 0
     assert "--ci-workflow" in result.output
     assert "--release-workflow" in result.output
+    assert "--ci" in result.output

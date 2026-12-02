@@ -293,8 +293,8 @@ To publish a release:
    patch-bumps to `1.2.3`); see `docs/pyproject-reference.md` for the full table.
 2. `make release` to tag `v` + the project version, push, and create the GitHub release; the tag
    starts `default_release_public.yml`.
-3. Or `make ship` to push, wait for CI, release, and wait for the release workflow - CI-gated end to
-   end.
+3. Or `make ship` to push (behind the local gate), release, and wait for the tag-triggered release
+   workflow. `make ship ARGS=--ci` also dispatches the CI workflow and waits for it before the tag.
 
 ## Codecov
 

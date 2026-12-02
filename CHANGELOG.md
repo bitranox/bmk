@@ -6,6 +6,24 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Changed
+
+- **`ship` no longer waits for a push-triggered CI run.** The CI templates
+  (`default_cicd_public` / `default_cicd_private`) dropped their push and pull_request triggers:
+  CI runs nightly and by hand, and the local gate that `push` runs is the release gate. `ship`
+  used to wait up to 180 s for a push-triggered `CI` run and then fail, so with the new templates
+  it could never get past its first wait. It now pushes, releases, and then waits for the release
+  workflow only when that workflow starts on a tag push or a release event (the public PyPI
+  publish); a dispatch-only release workflow (the private template) is not waited for.
+- **`ship --ci`** dispatches the CI workflow on the pushed branch (`gh workflow run`), waits for
+  that run, and releases only when it passes. Runs that existed before the dispatch are skipped,
+  so an older run on the same commit is never taken for the new one.
+- Without `gh`, `ship` now still releases (`release` never needed `gh`) and says the release
+  workflow was not watched; it used to stop after the push. `--ci` without `gh` is refused before
+  anything is pushed.
+- `pyyaml` (and `types-pyyaml`) are declared dependencies: `ship` reads the workflow files to see
+  which triggers the release workflow has. PyYAML was already installed through `bandit`.
+
 ## [3.34.4] - 2026-11-27
 
 ### Changed
