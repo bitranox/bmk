@@ -305,10 +305,80 @@ def test_pytest_9_1_with_xdist_3_8_is_reported_as_honouring_groups(
 
 
 @pytest.mark.os_agnostic
+def test_ignored_groups_matter_only_to_a_suite_that_uses_them() -> None:
+    # A suite without a single xdist_group mark loses nothing when the pair drops groups.
+    plugins = PytestPlugins(
+        xdist_installed=True,
+        xdist_loaded=True,
+        cov_installed=True,
+        cov_loaded=True,
+        groups_ignored=True,
+        groups_used=False,
+    )
+
+    assert plugins.support is ParallelSupport.READY
+
+
+@pytest.mark.os_agnostic
+def test_an_unanswered_groups_question_counts_as_groups_used() -> None:
+    # A collection that could not finish says nothing about the marks: stay serial.
+    plugins = PytestPlugins(
+        xdist_installed=True, xdist_loaded=True, cov_installed=True, cov_loaded=True, groups_ignored=True
+    )
+
+    assert plugins.groups_used
+    assert plugins.support is ParallelSupport.GROUPS_IGNORED
+
+
+def _write_tests(project: Path, body: str) -> Path:
+    tests = project / "tests"
+    tests.mkdir()
+    (tests / "test_sample.py").write_text(body, encoding="utf-8")
+    return project
+
+
+_GROUPED_TESTS = (
+    "import pytest\n\npytestmark = pytest.mark.xdist_group('db')\n\n\ndef test_one() -> None:\n    assert True\n"
+)
+_UNGROUPED_TESTS = "def test_one() -> None:\n    assert True\n"
+
+
+@pytest.mark.os_agnostic
 @pytest.mark.local_only
-def test_pytest_9_2_with_xdist_3_8_is_reported_as_ignoring_groups(tmp_path: Path, groups_dropping_python: str) -> None:
-    plugins = probe_parallel(groups_dropping_python, env=_env(), cwd=_project(tmp_path))
+def test_pytest_9_2_with_xdist_3_8_keeps_a_grouped_suite_serial(tmp_path: Path, groups_dropping_python: str) -> None:
+    project = _write_tests(_project(tmp_path), _GROUPED_TESTS)
+
+    plugins = probe_parallel(groups_dropping_python, env=_env(), cwd=project)
 
     assert plugins.xdist_loaded and plugins.cov_loaded
     assert plugins.groups_ignored
+    assert plugins.groups_used
+    assert plugins.support is ParallelSupport.GROUPS_IGNORED
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.local_only
+def test_pytest_9_2_with_xdist_3_8_runs_an_ungrouped_suite_in_parallel(
+    tmp_path: Path, groups_dropping_python: str
+) -> None:
+    project = _write_tests(_project(tmp_path), _UNGROUPED_TESTS)
+
+    plugins = probe_parallel(groups_dropping_python, env=_env(), cwd=project)
+
+    assert plugins.groups_ignored
+    assert not plugins.groups_used
+    assert plugins.support is ParallelSupport.READY
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.local_only
+def test_a_collection_error_leaves_the_groups_question_unanswered(tmp_path: Path, groups_dropping_python: str) -> None:
+    # The broken module could hold a group mark nobody can see: stay serial.
+    project = _write_tests(_project(tmp_path), _UNGROUPED_TESTS)
+    (project / "tests" / "test_broken.py").write_text("import not_a_module_anywhere\n", encoding="utf-8")
+
+    plugins = probe_parallel(groups_dropping_python, env=_env(), cwd=project)
+
+    assert plugins.groups_ignored
+    assert plugins.groups_used
     assert plugins.support is ParallelSupport.GROUPS_IGNORED

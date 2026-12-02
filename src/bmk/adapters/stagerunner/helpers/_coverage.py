@@ -462,8 +462,10 @@ def plan_test_workers(
     add; it reaches the user in text mode and, in JSON mode, only with a failing stage's
     output. A plugin that is installed but switched off by the project's configuration is
     the project's decision: serial, and nothing printed. A pytest that drops xdist's groups
-    (``ParallelSupport.GROUPS_IGNORED``) also runs serially, with one stderr line naming why:
-    grouped tests share a database or a port, and a green parallel run would hide the clash.
+    runs serially only when the suite uses them (``ParallelSupport.GROUPS_IGNORED``), with one
+    stderr line naming why: grouped tests share a database or a port, and a green parallel run
+    would hide the clash. A suite without a single ``xdist_group`` mark loses nothing and runs
+    in parallel.
 
     Args:
         configured: ``[tool.scripts.test] workers``, already normalised.
@@ -487,9 +489,9 @@ def plan_test_workers(
         return WorkerPlan(workers, plugins)
     if plugins.support is ParallelSupport.GROUPS_IGNORED:
         print(
-            "[coverage] tests run in one process: this pytest drops pytest-xdist's xdist_group marks "
-            "(pytest-xdist issue #1386), so grouped tests would run in parallel; a pytest-xdist release "
-            "with the fix, or pytest<9.2 in the dev extra, restores the parallel run",
+            "[coverage] tests run in one process: the suite marks tests with xdist_group, and this pytest "
+            "drops those marks (pytest-xdist issue #1386), so grouped tests would run in parallel; a "
+            "pytest-xdist release with the fix, or pytest<9.2 in the dev extra, restores the parallel run",
             file=sys.stderr,
         )
         return WorkerPlan("1", plugins)

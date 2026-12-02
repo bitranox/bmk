@@ -52,6 +52,9 @@ __all__ = [
 #: Overrides ``[tool.scripts.test] workers`` for one run; empty or unset means "read the project".
 WORKERS_ENV = "BMK_TEST_WORKERS"
 AUTO = "auto"
+# The probe parses the configuration and, when the installed pytest drops xdist's groups, collects
+# the suite once. A collection that outlasts this keeps the plugin facts and counts as grouped.
+_PROBE_TIMEOUT_S = 120
 
 # Runs in the PROJECT's interpreter. pytest.main builds the real configuration (ini files, addopts,
 # PYTEST_ADDOPTS, plugin autoload and blocks), then the probe's tryfirst cmdline hook records what
@@ -103,8 +106,25 @@ if pytest is not None:
             facts["groups_ignored"] = renames and not honoured
         except Exception:
             pass
-with open(sys.argv[1], "w", encoding="utf-8") as out:
-    json.dump(facts, out)
+def _write():
+    with open(sys.argv[1], "w", encoding="utf-8") as out:
+        json.dump(facts, out)
+_write()
+if pytest is not None and facts.get("groups_ignored"):
+    class _Groups:
+        @pytest.hookimpl(tryfirst=True)
+        def pytest_collection_modifyitems(self, items):
+            # tryfirst: before the project's -m deselects anything, so a mark is never missed.
+            facts["groups_marked"] = any(item.get_closest_marker("xdist_group") for item in items)
+        def pytest_collection_finish(self, session):
+            if session.testsfailed == 0 and "groups_marked" in facts:
+                facts["groups_used"] = facts["groups_marked"]
+    args = ["-p", "no:cacheprovider", "--collect-only", "-qq", "-n", "0"]
+    if facts.get("cov_loaded"):
+        args.append("--no-cov")
+    pytest.main(args, plugins=[_Groups()])
+    facts.pop("groups_marked", None)
+    _write()
 """
 
 
@@ -113,7 +133,7 @@ class ParallelSupport(Enum):
 
     READY = "ready"  # pytest-xdist and pytest-cov loaded: a parallel run with coverage
     XDIST_ONLY = "xdist-only"  # parallel without coverage (enough for test-all's cells)
-    GROUPS_IGNORED = "groups-ignored"  # xdist loaded, but this pytest drops xdist_group marks: serial
+    GROUPS_IGNORED = "groups-ignored"  # the suite uses xdist_group and this pytest drops the marks: serial
     NO_XDIST = "no-xdist"  # the project has not declared pytest-xdist
     DISABLED = "disabled"  # installed, but the project's configuration does not load it
     UNKNOWN = "unknown"  # the interpreter did not answer; stay serial and say nothing
@@ -132,6 +152,9 @@ class PytestPlugins(BaseModel):
         project_dist: The project's own configuration already passes a ``--dist`` mode.
         groups_ignored: The installed pytest-xdist groups tests by a rename the installed pytest
             no longer reads, so ``--dist loadgroup`` would run grouped tests in parallel.
+        groups_used: A collected test carries ``xdist_group``. Asked only when ``groups_ignored``
+            holds, by collecting the suite once; True when the collection could not answer (an
+            error, a timeout), since a module that failed to import may hold a mark.
         project_markexpr: The ``-m`` expression the project's own configuration passes (ini
             addopts and ``PYTEST_ADDOPTS``, already merged by pytest); empty when it passes none.
     """
@@ -146,6 +169,7 @@ class PytestPlugins(BaseModel):
     project_workers: bool = False
     project_dist: bool = False
     groups_ignored: bool = False
+    groups_used: bool = True
     project_markexpr: str = ""
 
     @property
@@ -153,7 +177,7 @@ class PytestPlugins(BaseModel):
         """The parallel run these plugins allow."""
         if not self.answered:
             return ParallelSupport.UNKNOWN
-        if self.xdist_loaded and self.groups_ignored:
+        if self.xdist_loaded and self.groups_ignored and self.groups_used:
             return ParallelSupport.GROUPS_IGNORED
         if self.xdist_loaded:
             return ParallelSupport.READY if self.cov_loaded else ParallelSupport.XDIST_ONLY
@@ -291,8 +315,13 @@ def probe_parallel(python: str, *, env: Mapping[str, str], cwd: Path) -> PytestP
                 env=dict(env),
                 capture_output=True,
                 check=False,
-                timeout=60,
+                timeout=_PROBE_TIMEOUT_S,
             )
+        except subprocess.TimeoutExpired:
+            pass  # the plugin facts are written before the collection; a slow collection keeps them
+        except OSError:
+            return PytestPlugins(answered=False)
+        try:
             return PytestPlugins.model_validate_json(answer.read_bytes())
-        except (OSError, subprocess.TimeoutExpired, ValidationError):
+        except (OSError, ValidationError):
             return PytestPlugins(answered=False)

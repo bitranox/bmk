@@ -24,6 +24,13 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ### Changed
 
+- **A suite with no `xdist_group` mark runs in parallel again under pytest 9.2.** With pytest
+  9.2.0 and pytest-xdist 3.8.0 the group marks are dropped (pytest-xdist issue #1386), and bmk
+  then ran EVERY project in one process, also those that mark nothing and so lose nothing. bmk now
+  collects the suite once when it meets that pair and falls back to one process only when a
+  collected test carries `xdist_group`, or when the collection fails or runs past 120 s (a module
+  that does not import may hold a mark). The `make test` stage and the Windows gate follow the
+  same decision.
 - **`ship` no longer waits for a push-triggered CI run.** The CI templates
   (`default_cicd_public` / `default_cicd_private`) dropped their push and pull_request triggers:
   CI runs nightly and by hand, and the local gate that `push` runs is the release gate. `ship`
