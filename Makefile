@@ -178,6 +178,10 @@ t: _ensure_bmk
 test-all: _ensure_bmk  ## Run pytest + pyright on every declared Python version (matrix)
 	$(BMK) test-all $(ARGS)
 
+.PHONY: test-windows
+test-windows: _ensure_bmk  ## Run the pytest suite on the [windows] host, reading the share (FRESH=1: rebuild its venv)
+	$(BMK) test-windows $(if $(FRESH),--fresh) $(ARGS)
+
 .PHONY: test-human th
 test-human: _ensure_bmk  ## Run test suite with human-readable output [alias: th]
 	$(BMK) test --human $(ARGS)

@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from bmk.adapters.stagerunner.settings import BmkSettings
+    from bmk.adapters.stagerunner.windows.settings import WindowsConfig
 
 # Pipelines whose stages read or write the project's Python environment, and so
 # need it provisioned and synced first. Everything else (clean, bump, commit,
@@ -69,6 +70,7 @@ def run_command(
     # Read here, not by each command: a key that only some commands passed on silently fell back
     # to its default in all the others.
     settings = _configured_bmk_settings()
+    windows = _configured_windows()
 
     stages = resolve_python_pipeline(cwd, command_prefix)
     if stages is None:
@@ -93,6 +95,7 @@ def run_command(
         package_name=settings.package_name,
         supply_chain=settings.supply_chain,
         venv_provisioning=provisioning,
+        windows=windows,
     )
     return run_pipeline(stages, ctx)
 
@@ -135,6 +138,24 @@ def _configured_bmk_settings() -> BmkSettings:
         for problem in exc.problems:
             safe_console.echo(f"Error: {problem}", err=True)
         get_current_context().exit(ExitCode.CONFIG_ERROR)
+
+
+def _configured_windows() -> WindowsConfig:
+    """The ``[windows]`` section the running CLI loaded, validated but never refused here.
+
+    Only the Windows test gate uses it, so a bad section must stop that gate and nothing else: the
+    problems travel to the stage inside the :class:`WindowsConfig`. Outside the CLI there is none.
+    """
+    from bmk.adapters.stagerunner.windows.settings import (  # noqa: PLC0415 - see run_command
+        WindowsConfig,
+        parse_windows_config,
+    )
+
+    ctx = click.get_current_context(silent=True)
+    obj = ctx.find_root().obj if ctx is not None else None
+    if not isinstance(obj, CLIContext):
+        return WindowsConfig()
+    return parse_windows_config(obj.config.get("windows", default={}))
 
 
 def resolve_output_format(*, human: bool) -> ToolOutputFormat:

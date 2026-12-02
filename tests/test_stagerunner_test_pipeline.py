@@ -42,8 +42,10 @@ def test_test_pipeline_stage_names_and_orders() -> None:
 def test_test_pipeline_batches_are_ordered() -> None:
     batches = group_into_batches(list(PIPELINES["test"]), key=lambda s: s.order)
     orders = [batch[0].order for batch in batches]
-    assert orders == [10, 15, 20, 30, 40]
+    assert orders == [10, 15, 20, 30, 40, 50]
     assert len(next(b for b in batches if b[0].order == 40)) == 9  # parallel batch
+    # The Windows suite runs alone, after every Linux check.
+    assert [s.name for s in batches[-1]] == ["windows_tests"]
 
 
 def test_the_lock_is_checked_after_the_floors_rise_and_before_any_gate_reads_the_tree() -> None:

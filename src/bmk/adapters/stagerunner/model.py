@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Protocol
 from bmk.domain.enums import VenvProvisioning
 
 from .helpers._supply_chain import SupplyChainSettings
+from .windows.settings import WindowsConfig
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -24,7 +25,8 @@ class StageContext:
 
     ``env`` is the fully-built environment mapping (project dir, venv pinning,
     output format) passed to any subprocess a stage spawns. ``venv_provisioning`` is what
-    provisioning the project venv did before the pipeline started.
+    provisioning the project venv did before the pipeline started. ``windows`` is bmk's
+    ``[windows]`` section, read by the CLI dispatcher for the Windows test gate.
     """
 
     project_dir: Path
@@ -36,6 +38,7 @@ class StageContext:
     show_warnings: bool
     supply_chain: SupplyChainSettings = field(default_factory=SupplyChainSettings)
     venv_provisioning: VenvProvisioning = VenvProvisioning.NOT_ATTEMPTED
+    windows: WindowsConfig = field(default_factory=WindowsConfig)
 
 
 class StageAction(Protocol):

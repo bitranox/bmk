@@ -45,6 +45,7 @@ from .ship_cmd import cli_sh, cli_ship
 from .test_integration_cmd import cli_testi, cli_testintegration, cli_ti
 from .testall_cmd import cli_test_all
 from .testsuite_cmd import cli_t, cli_test
+from .testwindows_cmd import cli_test_windows
 
 __all__ = [
     "cli_b",
@@ -87,6 +88,7 @@ __all__ = [
     "cli_t",
     "cli_test",
     "cli_test_all",
+    "cli_test_windows",
     "cli_testi",
     "cli_testintegration",
     "cli_ti",

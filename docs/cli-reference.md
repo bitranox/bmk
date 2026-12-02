@@ -60,12 +60,54 @@ Use `make test-human` (alias `make th`) instead.
 
 Pipeline resolution: the built-in `test` pipeline, with a `[tool.bmk.pipelines.test]` overlay applied if the project defines one.
 
+When the project's `[tool.ci].os` lists a `windows-*` runner, the last stage (`windows_tests`, after
+every Linux check, never beside one) runs the suite on the Windows host - see
+[test-windows](#test-windows). A project that lists Windows while bmk has no `[windows]` config fails
+that stage with exit `2` and one line naming the section; `BMK_SKIP_WINDOWS=1` skips it for one run
+(one stderr line says so). Without a `windows-*` runner the stage does nothing.
+
 ```bash
 bmk test
 bmk t
 bmk test --human
 bmk test --verbose -k test_login
 BMK_OUTPUT_FORMAT=text bmk test
+BMK_SKIP_WINDOWS=1 bmk test
+```
+
+---
+
+### test-windows
+
+Run the project's pytest suite on the Windows host named in bmk's `[windows]` config, reading the
+source straight from the share this machine mounts (`windows.local_share_root` here,
+`windows.share_unc` there). Over ssh (key only, `BatchMode=yes`) bmk copies a PowerShell agent to the
+host, which maps the share to `windows.drive`, syncs a venv of its own from `uv.lock`
+(`uv sync --frozen`, the newest `Programming Language :: Python :: X.Y` classifier, the `dev` extra
+when declared) and runs pytest with `make test`'s marker filter (`exclude-markers`, combined with the
+project's own `-m`) and its xdist decision. The share password is read from `windows.password_file`
+and sent on ssh's stdin only.
+
+Nothing is written into the project tree: the venv lives in `%LOCALAPPDATA%\bmk\venvs\<project>-<hash
+of its share path>` (kept between runs), and bytecode, coverage data and the hypothesis database go to
+a per-run `%LOCALAPPDATA%\bmk\runs\<run-id>` that is deleted at the end (runs older than 24 h are
+swept). Coverage is not measured on Windows (`--no-cov` when pytest-cov is loaded); the Linux run
+enforces the floor. pyright is not re-run: `make test` already type-checks every `[tool.ci].os`
+platform.
+
+This command runs the gate whatever `[tool.ci].os` says and ignores `BMK_SKIP_WINDOWS`. The whole
+remote run is bounded by `windows.timeout_seconds`; past it the ssh session is killed.
+
+|                |                                                                                                                                                    |
+|----------------|----------------------------------------------------------------------------------------------------------------------------------------------------|
+| **Options**    | `--human`  -  text output instead of JSON; `--fresh`  -  delete the Windows-side venv first                                                        |
+| **Config**     | `[windows]`: `host`, `user`, `ssh_key`, `share_unc`, `local_share_root`, `password_file`, `drive` (default `W:`), `timeout_seconds` (default 3600) |
+| **Exit codes** | `0` passed on Windows, `1` tests failed there, `2` the gate could not run (config, ssh, share mapping, venv sync, timeout)                         |
+
+```bash
+bmk test-windows
+bmk test-windows --fresh --human
+bmk --set windows.timeout_seconds=600 test-windows
 ```
 
 ---

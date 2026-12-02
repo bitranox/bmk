@@ -6,6 +6,22 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Added
+
+- **A Windows test gate: `bmk test-windows` / `make test-windows`, and the last stage of
+  `make test`.** The project's pytest suite runs on a Windows host over ssh, reading the source
+  straight from the share this machine also mounts: a PowerShell agent maps the share, syncs a
+  venv of its own from `uv.lock` (kept in `%LOCALAPPDATA%\bmk\venvs`) and runs pytest with
+  `make test`'s marker filter. Nothing is written into the project tree; bytecode, coverage data
+  and the hypothesis database go to a per-run directory on the host that is deleted afterwards.
+  Configure it in bmk's new `[windows]` section (`host`, `user`, `ssh_key`, `share_unc`,
+  `local_share_root`, `password_file`, optional `drive`, `timeout_seconds`); the share password
+  is read from the file and sent only on ssh's stdin. Exit codes: 0 passed, 1 tests failed on
+  Windows, 2 the gate could not run. `FRESH=1` (`--fresh`) rebuilds the Windows-side venv.
+- `make test` (and so `make push` / `make ship`) runs the Windows gate after every Linux stage
+  when `[tool.ci].os` lists a `windows-*` runner. Such a project with no `[windows]` config fails
+  with one line naming the section; `BMK_SKIP_WINDOWS=1` skips the Windows stage for one run.
+
 ### Changed
 
 - **`ship` no longer waits for a push-triggered CI run.** The CI templates

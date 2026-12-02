@@ -85,6 +85,36 @@ cooldown = "7 days"
 # own_packages = ["lib_cli_exit_tools", "lib_layered_config", "lib_log_rich"]
 
 # ==============================================================================
+# [windows] - the Windows test gate (`make test` last stage, `bmk test-windows`)
+# ==============================================================================
+#
+# The project's pytest suite runs on a Windows host, reading the source straight from a
+# share that this machine also mounts: the host maps the share to a drive letter, syncs a
+# venv of its own from uv.lock (kept in %LOCALAPPDATA%\bmk\venvs between runs) and runs
+# pytest with make test's marker filter. Nothing is written into the project tree.
+#
+# `make test` runs it after every other gate when the project's [tool.ci].os lists a
+# windows-* runner. Such a project with no [windows] section here FAILS the gate with one
+# line naming this section; `BMK_SKIP_WINDOWS=1 make test` skips it for one run.
+# Exit codes: 0 passed, 1 tests failed on Windows, 2 the gate could not run.
+#
+# The section is off until host, user, ssh_key, share_unc, local_share_root and
+# password_file are all set. Put it in your user or host config (bmk config-deploy), never
+# in a project: it names machines and a secret's location. An unknown key is refused.
+#
+# [windows]
+# host = "winbox"                          # ssh target; key auth only, never a password prompt
+# user = "builder"                         # ssh user AND the account the share is mapped as
+# ssh_key = "~/.ssh/id_ed25519"            # private key for ssh/scp
+# share_unc = '\\fileserver\projects'      # the share as Windows names it
+# local_share_root = "/mnt/projects"       # where THIS machine mounts that share; a project
+#                                          # outside it is refused (the host cannot reach it)
+# password_file = "~/.credentials/share.txt"  # the share password, one line. Only the PATH
+#                                          # lives here; the password goes over ssh's stdin
+# drive = "W:"                             # drive letter mapped per ssh logon session
+# timeout_seconds = 3600                   # whole remote run; the ssh session is killed after
+
+# ==============================================================================
 # What bmk reads from YOUR pyproject.toml
 # ==============================================================================
 #

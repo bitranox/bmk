@@ -34,13 +34,14 @@ You still need a `make` implementation installed (e.g. [GnuWin32 Make](https://g
 
   Example: `bmk test` executes the bundled test pipeline:
 
-| Stage | Execution    | Scripts                                                                                                          |
-|-------|--------------|------------------------------------------------------------------------------------------------------------------|
-| 010   | sequential   | `update_deps`                                                                                                    |
-| 020   | sequential   | `ruff_format_apply`                                                                                              |
-| 030   | sequential   | `ruff_fix_apply`                                                                                                 |
-| 040   | **parallel** | `ruff_format_check`, `ruff_lint`, `pyright`, `bandit`, `pip_audit`, `lint_imports`, `psscriptanalyzer`, `pytest` |
-| 060   | sequential   | `shellcheck`                                                                                                     |
+| Stage | Execution    | Scripts                                                                                                                        |
+|-------|--------------|--------------------------------------------------------------------------------------------------------------------------------|
+| 010   | sequential   | `update_deps`                                                                                                                  |
+| 015   | sequential   | `uv_lock`                                                                                                                      |
+| 020   | sequential   | `ruff_format_apply`                                                                                                            |
+| 030   | sequential   | `ruff_fix_apply`                                                                                                               |
+| 040   | **parallel** | `ruff_format_check`, `ruff_lint`, `pyright`, `bandit`, `pip_audit`, `lint_imports`, `psscriptanalyzer`, `pytest`, `shellcheck` |
+| 050   | sequential   | `windows_tests` (the suite on the `[windows]` host; does nothing unless `[tool.ci].os` lists a `windows-*` runner)             |
 
 - **JSON-by-default output**  -  in JSON mode (the default), the stage runner captures all tool output and only displays it when a stage fails. On success, it emits a single JSON summary line (`{"result":"pass","stages":N,"scripts":N}`). Dependency checking runs silently, Makefile version updates are auto-accepted, and pytest uses `--tb=short -q --no-header`. Use `--human` on `test`/`testintegration` commands for full verbose output, or set `BMK_OUTPUT_FORMAT=text`. Note: `make test --human` does not work because Make intercepts `--` flags  -  use `make test-human` or `make th` instead.
 - **Dependency isolation**  -  bmk and your project never share a dependency tree. bmk is installed once per machine, in uv's own tool dir, holding bmk's toolchain and nothing of yours. Your dependencies live in the project's own `.venv`, which bmk provisions and syncs from your `uv.lock`, and that is the environment your tests, pyright and pip-audit all run against. Because bmk's env contains none of your packages, one project's dependencies can never resolve against another's - or against bmk's. bmk is re-resolved on every `make`, so a new release is picked up automatically; both directories are disposable and gitignored.

@@ -27,6 +27,8 @@ from .venv import (
     venv_python,
     venv_sync_disabled,
 )
+from .windows.gate import WindowsTestsAction
+from .windows.ssh_runner import SshRemoteRunner
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -147,7 +149,9 @@ def deps_update_action(ctx: StageContext, sink: OutputSink) -> int:
 
 # The test pipeline: the stages up to order 30 each write what the next one reads (the lock,
 # the venv synced from it, the source the two ruff passes rewrite), so they run one at a time.
-# Every check after them only reads, so all of them share the order-40 batch.
+# Every check after them only reads, so all of them share the order-40 batch. The Windows suite
+# runs last, alone, once every Linux check passed: it is the slowest gate and it reads the tree
+# the order-20/30 stages rewrote, so it must never overlap them (see windows/gate.py).
 _TEST_PIPELINE: tuple[Stage, ...] = (
     Stage("update_deps", 10, PipelineAction("deps_update")),
     Stage("uv_lock", 15, ToolAction(tools.uv_lock_argv)),
@@ -162,6 +166,7 @@ _TEST_PIPELINE: tuple[Stage, ...] = (
     Stage("ruff_lint", 40, ToolAction(tools.ruff_lint_argv)),
     Stage("psscriptanalyzer", 40, ToolAction(tools.psscriptanalyzer_argv)),
     Stage("shellcheck", 40, ToolAction(tools.shellcheck_argv)),
+    Stage("windows_tests", 50, WindowsTestsAction(runner=SshRemoteRunner())),
 )
 
 _COV_PIPELINE: tuple[Stage, ...] = (
@@ -215,6 +220,7 @@ PIPELINES: dict[str, tuple[Stage, ...]] = {
     "deps_update": (Stage("deps_update", 10, deps_update_action),),
     "test": _TEST_PIPELINE,
     "test_all": (Stage("test_all", 10, HelperAction(matrix_action)),),
+    "test_windows": (Stage("test_windows", 10, WindowsTestsAction(runner=SshRemoteRunner(), standalone=True)),),
     "clean_all": (Stage("clean_all", 10, HelperAction(purge_action)),),
     "cov": _COV_PIPELINE,
     "test_integration": _TEST_INTEGRATION_PIPELINE,

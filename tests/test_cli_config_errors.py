@@ -51,6 +51,7 @@ UNREADABLE = PermissionError(13, "Permission denied", "/etc/xdg/app/config.toml"
 #: that silently reads an empty configuration after a load failure.
 #: ``test``/``t`` and ``custom`` read ``[bmk]`` (package_name, show_warnings) for their pipeline;
 #: they refuse before the pipeline starts, so these arguments never run one here.
+#: ``test-windows`` reads ``[windows]`` (host, share, password file) and refuses the same way.
 NEEDS_CONFIG: dict[str, list[str]] = {
     "config": ["config"],
     "custom": ["custom", "deploy"],
@@ -58,6 +59,7 @@ NEEDS_CONFIG: dict[str, list[str]] = {
     "send-notification": ["send-notification", "--to", "a@example.com", "--subject", "s", "--message", "m"],
     "t": ["t"],
     "test": ["test"],
+    "test-windows": ["test-windows"],
 }
 RUNS_WITHOUT_CONFIG: dict[str, list[str]] = {
     "config-deploy": ["config-deploy", "--target", "user"],

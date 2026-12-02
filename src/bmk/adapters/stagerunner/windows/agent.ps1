@@ -1,0 +1,196 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    bmk's Windows test agent: map the share, sync a VM-local venv from the lock, run pytest.
+
+.DESCRIPTION
+    bmk copies this script to the Windows host under a per-run name and runs it with
+    `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File <name>.ps1`.
+    Nothing reaches it on the command line: it reads two lines from stdin, the share
+    password first and then the request (base64 of UTF-8 JSON, see bmk's
+    adapters/stagerunner/windows/gate.py AgentRequest). The password never touches argv,
+    a file or a log.
+
+    The project is read straight from the mapped share and nothing is written into it:
+    the venv lives under %LOCALAPPDATA%\bmk\venvs (kept between runs), everything a run
+    writes (bytecode, coverage data, hypothesis database) goes to a per-run directory
+    under %LOCALAPPDATA%\bmk\runs, which is deleted at the end; run directories older
+    than 24 hours are swept at the start.
+
+    Output: uv's and pytest's lines are streamed as they come, then exactly one line
+    `BMK-WINDOWS-RESULT <base64 of UTF-8 JSON>` carrying {stage, rc, detail}. The result
+    is base64 because the remote console re-encodes text (cp850), and the marker line is
+    the only one bmk parses.
+#>
+[CmdletBinding()]
+param()
+
+Set-StrictMode -Version 3.0
+$ErrorActionPreference = 'Stop'
+
+$script:ResultMarker = 'BMK-WINDOWS-RESULT '
+$script:SweepHours = 24
+# ERROR_ALREADY_ASSIGNED: the drive letter is mapped already in this logon session.
+$script:AlreadyAssigned = 85
+
+try {
+    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+} catch {
+    # No console attached: the default encoding stays; only non-ASCII output suffers.
+    $null = $_
+}
+
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class BmkWNet {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public class NETRESOURCE {
+        public int dwScope; public int dwType = 1; public int dwDisplayType; public int dwUsage;
+        public string lpLocalName; public string lpRemoteName; public string lpComment; public string lpProvider;
+    }
+    [DllImport("mpr.dll", CharSet = CharSet.Unicode)]
+    public static extern int WNetAddConnection2(NETRESOURCE nr, string password, string user, int flags);
+    [DllImport("mpr.dll", CharSet = CharSet.Unicode)]
+    public static extern int WNetCancelConnection2(string name, int flags, bool force);
+}
+'@
+
+function Write-AgentResult {
+    param([string]$Stage, [int]$Rc, [string]$Detail)
+    $payload = [ordered]@{ stage = $Stage; rc = $Rc; detail = $Detail } | ConvertTo-Json -Compress
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($payload))
+    [Console]::Out.WriteLine($script:ResultMarker + $encoded)
+}
+
+function Read-AgentRequest {
+    $encoded = [Console]::In.ReadLine()
+    if ([string]::IsNullOrWhiteSpace($encoded)) {
+        throw 'no request line on stdin'
+    }
+    $json = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded.Trim()))
+    return $json | ConvertFrom-Json
+}
+
+function Connect-Share {
+    param([string]$Drive, [string]$Unc, [string]$User, [string]$Secret)
+    $resource = New-Object BmkWNet+NETRESOURCE
+    $resource.lpLocalName = $Drive
+    $resource.lpRemoteName = $Unc
+    $rc = [BmkWNet]::WNetAddConnection2($resource, $Secret, $User, 0)
+    if ($rc -eq $script:AlreadyAssigned) {
+        $null = [BmkWNet]::WNetCancelConnection2($Drive, 0, $true)
+        $rc = [BmkWNet]::WNetAddConnection2($resource, $Secret, $User, 0)
+    }
+    return $rc
+}
+
+function Invoke-StaleRunSweep {
+    param([string]$RunRoot)
+    $cutoff = (Get-Date).AddHours(-$script:SweepHours)
+    Get-ChildItem -LiteralPath $RunRoot -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.LastWriteTime -lt $cutoff } |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+function Invoke-Streamed {
+    # Run a native command, stream every line, return its exit code. 'Continue' because under
+    # 'Stop' a native command writing to stderr becomes a terminating error in PowerShell 5.1.
+    param([string]$FilePath, [string[]]$ArgumentList)
+    $ErrorActionPreference = 'Continue'
+    # A command that cannot be started never sets LASTEXITCODE, so it would report the previous
+    # command's code; 9009 is cmd's "not recognized".
+    if (-not (Get-Command -Name $FilePath -ErrorAction SilentlyContinue)) {
+        [Console]::Out.WriteLine("bmk-windows: $FilePath not found")
+        return 9009
+    }
+    & $FilePath @ArgumentList 2>&1 | ForEach-Object { [Console]::Out.WriteLine("$_") }
+    return $LASTEXITCODE
+}
+
+function Initialize-RunEnvironment {
+    param([string]$RunDir)
+    $env:PYTHONDONTWRITEBYTECODE = '1'
+    $env:PYTHONPYCACHEPREFIX = Join-Path $RunDir 'pyc'
+    $env:PYTHONIOENCODING = 'utf-8'
+    $env:PYTHONUTF8 = '1'
+    $env:COVERAGE_FILE = Join-Path $RunDir '.coverage'
+    $env:HYPOTHESIS_STORAGE_DIRECTORY = Join-Path $RunDir 'hypothesis'
+    $env:UV_NO_PROGRESS = '1'
+    # git refuses a repository on a share owned by another user ("dubious ownership"); trust
+    # it for this run's processes only, never in a global git config.
+    $env:GIT_CONFIG_COUNT = '1'
+    $env:GIT_CONFIG_KEY_0 = 'safe.directory'
+    $env:GIT_CONFIG_VALUE_0 = '*'
+}
+
+function Invoke-Gate {
+    param($Request, [string]$RunDir)
+    $projectDir = $Request.drive + '\' + $Request.project_rel
+    if (-not (Test-Path -LiteralPath (Join-Path $projectDir 'pyproject.toml'))) {
+        return @{ stage = 'setup'; rc = 1; detail = "no pyproject.toml at $projectDir on the mapped share" }
+    }
+    $venv = Join-Path (Join-Path $env:LOCALAPPDATA 'bmk\venvs') $Request.venv_name
+    if ($Request.fresh -and (Test-Path -LiteralPath $venv)) {
+        [Console]::Out.WriteLine("bmk-windows: FRESH - removing $venv")
+        Remove-Item -LiteralPath $venv -Recurse -Force
+    }
+    Initialize-RunEnvironment -RunDir $RunDir
+    Set-Location -LiteralPath $projectDir
+
+    # UV_PROJECT_ENVIRONMENT is for the sync alone: left set for pytest, every uv call a test
+    # makes on a scratch project would sync THIS venv, and an --exact sync strips it mid-run.
+    [Console]::Out.WriteLine("bmk-windows: uv $($Request.sync_args -join ' ')")
+    $env:UV_PROJECT_ENVIRONMENT = $venv
+    $rc = Invoke-Streamed -FilePath 'uv' -ArgumentList @($Request.sync_args)
+    Remove-Item -LiteralPath 'Env:UV_PROJECT_ENVIRONMENT' -ErrorAction SilentlyContinue
+    if ($rc -ne 0) {
+        return @{ stage = 'sync'; rc = $rc; detail = "uv sync failed in $projectDir" }
+    }
+
+    # The tests see the venv as make test's pytest does: VIRTUAL_ENV and pip-audit pinned at it,
+    # and its Scripts first on PATH so a test running a console script (ruff, pip-audit) gets
+    # the one installed for this interpreter.
+    $python = Join-Path $venv 'Scripts\python.exe'
+    $env:VIRTUAL_ENV = $venv
+    $env:PIPAPI_PYTHON_LOCATION = $python
+    $env:PATH = (Join-Path $venv 'Scripts') + [IO.Path]::PathSeparator + $env:PATH
+    $pytestArgs = @('-m', 'pytest', '-p', 'no:cacheprovider') + @($Request.pytest_args)
+    [Console]::Out.WriteLine("bmk-windows: python $($pytestArgs -join ' ')")
+    $rc = Invoke-Streamed -FilePath $python -ArgumentList $pytestArgs
+    return @{ stage = 'pytest'; rc = $rc; detail = '' }
+}
+
+$runDir = $null
+$drive = $null
+try {
+    $secret = [Console]::In.ReadLine()
+    $request = Read-AgentRequest
+    $runRoot = Join-Path $env:LOCALAPPDATA 'bmk\runs'
+    $null = New-Item -ItemType Directory -Force -Path $runRoot
+    Invoke-StaleRunSweep -RunRoot $runRoot
+    $runDir = Join-Path $runRoot $request.run_id
+    $null = New-Item -ItemType Directory -Force -Path $runDir
+
+    $mapRc = Connect-Share -Drive $request.drive -Unc $request.share_unc -User $request.user -Secret $secret
+    $secret = $null
+    if ($mapRc -ne 0) {
+        Write-AgentResult -Stage 'map' -Rc $mapRc -Detail "WNetAddConnection2 $($request.share_unc) as $($request.drive) failed (Win32 error $mapRc)"
+    } else {
+        $drive = $request.drive
+        $outcome = Invoke-Gate -Request $request -RunDir $runDir
+        Write-AgentResult -Stage $outcome.stage -Rc $outcome.rc -Detail $outcome.detail
+    }
+} catch {
+    Write-AgentResult -Stage 'setup' -Rc 1 -Detail ("agent error: " + $_.Exception.Message)
+} finally {
+    Set-Location -LiteralPath $env:LOCALAPPDATA
+    if ($drive) {
+        $null = [BmkWNet]::WNetCancelConnection2($drive, 0, $true)
+    }
+    if ($runDir -and (Test-Path -LiteralPath $runDir)) {
+        Remove-Item -LiteralPath $runDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+}
+exit 0

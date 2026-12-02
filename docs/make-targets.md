@@ -7,6 +7,7 @@ same name. See [cli-reference.md](cli-reference.md) for the options each accepts
 |---|---|---|
 | `make test\|t` | `[--human]` | Run test suite (lint, format, type-check, pytest) on the newest declared Python; pytest runs in parallel when the project's venv has pytest-xdist |
 | `make test-all` | `[--human]` | Run pytest + pyright on EVERY declared Python version (the matrix), plus a free-threaded `X.Yt` cell per `[tool.ci] free-threaded` entry, in parallel unless capped by `[tool.scripts.test-all] workers` |
+| `make test-windows` | `[FRESH=1]` | Run pytest on the `[windows]` host, reading the source from the share (see `bmk test-windows`); `FRESH=1` rebuilds the Windows-side venv. `make test` runs it last on its own when `[tool.ci].os` lists a `windows-*` runner (`BMK_SKIP_WINDOWS=1` skips that) |
 | `make test-human\|th` |  | Run test suite with human-readable output |
 | `make testintegration\|testi\|ti` | `[--human]` | Run integration tests only (`pytest -m integration`) |
 | `make testintegration-human\|tih` |  | Run integration tests with human-readable output |

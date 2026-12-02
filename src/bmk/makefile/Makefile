@@ -278,7 +278,7 @@ _ensure_bmk:
 # instead of: make push ARGS="fix login bug"
 
 # All targets that accept trailing arguments
-_BMK_TARGETS := test t test-all test-human th testintegration testi ti testintegration-human tih \
+_BMK_TARGETS := test t test-all test-windows test-human th testintegration testi ti testintegration-human tih \
 	codecov coverage cov \
 	build bld clean cln cl clean-all run ensure \
 	bump-major bump-minor bump-patch bump \
@@ -308,6 +308,10 @@ t: _ensure_bmk
 .PHONY: test-all
 test-all: _ensure_bmk  ## Run pytest + pyright on every declared Python version (matrix)
 	$(BMK) test-all $(ARGS)
+
+.PHONY: test-windows
+test-windows: _ensure_bmk  ## Run the pytest suite on the [windows] host, reading the share (FRESH=1: rebuild its venv)
+	$(BMK) test-windows $(if $(FRESH),--fresh) $(ARGS)
 
 .PHONY: test-human th
 test-human: _ensure_bmk  ## Run test suite with human-readable output [alias: th]

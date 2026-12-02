@@ -62,6 +62,7 @@ __all__ = [
     "release_of",
     "resolve_project_venv",
     "run_uv",
+    "sync_extras",
     "sync_lock_path",
     "uv_env",
     "uv_lock_guard_path",
@@ -1126,7 +1127,7 @@ def _sync_from_lock(cwd: Path, venv: Path, python: str, *, quiet: bool, stream: 
             stream=stream,
         )
         return None
-    argv = ["uv", "sync", "--locked", "--python", python, "--no-default-groups", *_sync_extras(cwd)]
+    argv = ["uv", "sync", "--locked", "--python", python, "--no-default-groups", *sync_extras(cwd)]
     run = _run_for_report(argv, cwd, quiet=quiet, env={**uv_env(), "UV_PROJECT_ENVIRONMENT": str(venv)})
     if run.rc == 0:
         return True
@@ -1203,7 +1204,7 @@ def _venv_state(venv: Path) -> str:
     return "empty directory" if empty else "directory without pyvenv.cfg"
 
 
-def _sync_extras(cwd: Path) -> list[str]:
+def sync_extras(cwd: Path) -> list[str]:
     """``--extra dev`` when the project declares it: uv refuses an undeclared extra (exit 2)."""
     return ["--extra", "dev"] if _declares_dev_extra(cwd) else []
 
