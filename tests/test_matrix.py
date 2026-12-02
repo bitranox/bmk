@@ -376,7 +376,7 @@ def test_e2e_no_classifiers_warns_and_names_the_version(tmp_path: Path, capsys: 
     assert "WARNING" in err and "classifier" in err.lower()
     # names the concrete version it fell back to (whatever uv provided), e.g. "3.14.5"
     default_version = subprocess.run(
-        [str(tmp_path / ".venv" / "bin" / "python"), "-c", "import sys;print('.'.join(map(str,sys.version_info[:3])))"],
+        [str(venv_python(tmp_path / ".venv")), "-c", "import sys;print('.'.join(map(str,sys.version_info[:3])))"],
         capture_output=True,
         text=True,
         check=False,
