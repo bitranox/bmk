@@ -161,24 +161,24 @@ narrows what bandit scans and what coverage measures, and still reports success.
 
 ## Gates
 
-| Key                                        | Type          | Default           | Effect                                                                                                                                                                                                                                                                                        |
-|--------------------------------------------|---------------|-------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `[tool.scripts.test].pytest-verbosity`     | string        | `"-v"`            | Passed to pytest                                                                                                                                                                                                                                                                              |
-| `[tool.scripts.test].exclude-markers`      | string        | `"integration"`   | `make test` and every `make test-all` cell run pytest with `-m "not <value>"`, unless integration tests were explicitly requested. A single marker name, not a list. A `-m` the project's own addopts or `PYTEST_ADDOPTS` passes is kept: bmk sends `-m "(<project expr>) and not (<value>)"` |
-| `[tool.scripts.test].coverage-report-file` | string        | `"coverage.xml"`  | Where the XML report is written                                                                                                                                                                                                                                                               |
-| `[tool.scripts.test].src-path`             | string        | `"src"`           | Prepended to `PYTHONPATH` for the test run                                                                                                                                                                                                                                                    |
-| `[tool.scripts.test].workers`              | string or int | `"auto"`          | pytest-xdist workers for `make test` and each `make test-all` cell; `1` runs the suite in one process. Takes effect only when the project's venv has pytest-xdist. See "Parallel tests" below                                                                                                 |
-| `[tool.coverage.report].fail_under`        | int           | `80`              | `coverage report --fail-under=<value>`                                                                                                                                                                                                                                                        |
-| `[tool.coverage.run].source`               | list          | `["src"]`         | `coverage run --source=<...>`                                                                                                                                                                                                                                                                 |
-| `[tool.pip-audit].ignore-vulns`            | list          | `[]`              | Each id becomes `--ignore-vuln=<id>`                                                                                                                                                                                                                                                          |
-| `[tool.bandit].skips`                      | list          | none              | Read by **bandit itself** (bmk passes `-c pyproject.toml`), never by bmk                                                                                                                                                                                                                      |
-| `[tool.bashate].max-line-length`           | int           | `120`             | Line limit for `.sh` linting                                                                                                                                                                                                                                                                  |
-| `[tool.bashate].ignores`                   | list          | `["E003"]`        | Ignored bashate codes                                                                                                                                                                                                                                                                         |
-| `[tool.psscriptanalyzer].exclude-rules`    | list          | 3 built-ins       | Excluded PSScriptAnalyzer rules for `.ps1`                                                                                                                                                                                                                                                    |
-| `[tool.clean].patterns`                    | list          | 19 built-in globs | What `bmk clean` removes                                                                                                                                                                                                                                                                      |
-| `[tool.git].default-remote`                | string        | `"origin"`        | Remote that `release` pushes to                                                                                                                                                                                                                                                               |
-| `[tool.scripts.test-all].workers`          | int           | parallel          | Caps how many `test-all` version cells run at once. See "test-all: capping the matrix" below                                                                                                                                                                                                  |
-| `[tool.ci].free-threaded`                  | list          | `[]`              | Adds a free-threaded `X.Yt` cell to `make test-all` for each listed `"X.Y"`, as CI does. See "Free-threaded builds" above                                                                                                                                                                     |
+| Key | Type | Default | Effect |
+|---|---|---|---|
+| `[tool.scripts.test].pytest-verbosity` | string | `"-v"` | Passed to pytest |
+| `[tool.scripts.test].exclude-markers` | string | `"integration"` | `make test` and every `make test-all` cell run pytest with `-m "not <value>"`, unless integration tests were explicitly requested. A single marker name, not a list. A `-m` the project's own addopts or `PYTEST_ADDOPTS` passes is kept: bmk sends `-m "(<project expr>) and not (<value>)"` |
+| `[tool.scripts.test].coverage-report-file` | string | `"coverage.xml"` | Where the XML report is written |
+| `[tool.scripts.test].src-path` | string | `"src"` | Prepended to `PYTHONPATH` for the test run |
+| `[tool.scripts.test].workers` | string or int | `"auto"` | pytest-xdist workers for `make test` and each `make test-all` cell; `1` runs the suite in one process. Takes effect only when the project's venv has pytest-xdist. See "Parallel tests" below |
+| `[tool.coverage.report].fail_under` | int | `80` | `coverage report --fail-under=<value>` |
+| `[tool.coverage.run].source` | list | `["src"]` | `coverage run --source=<...>` |
+| `[tool.pip-audit].ignore-vulns` | list | `[]` | Each id becomes `--ignore-vuln=<id>` |
+| `[tool.bandit].skips` | list | none | Read by **bandit itself** (bmk passes `-c pyproject.toml`), never by bmk |
+| `[tool.bashate].max-line-length` | int | `120` | Line limit for `.sh` linting |
+| `[tool.bashate].ignores` | list | `["E003"]` | Ignored bashate codes |
+| `[tool.psscriptanalyzer].exclude-rules` | list | 3 built-ins | Excluded PSScriptAnalyzer rules for `.ps1` |
+| `[tool.clean].patterns` | list | 19 built-in globs | What `bmk clean` removes |
+| `[tool.git].default-remote` | string | `"origin"` | Remote that `release` pushes to |
+| `[tool.scripts.test-all].workers` | int | parallel | Caps how many `test-all` version cells run at once. See "test-all: capping the matrix" below |
+| `[tool.ci].free-threaded` | list | `[]` | Adds a free-threaded `X.Yt` cell to `make test-all` for each listed `"X.Y"`, as CI does. See "Free-threaded builds" above |
 
 `ignore-vulns` and `skips` are **different vocabularies and neither tool reads the other's
 table**. `[tool.pip-audit].ignore-vulns` takes PYSEC / GHSA / CVE ids. `[tool.bandit].skips`
@@ -224,15 +224,17 @@ dev = ["pytest", "pytest-cov", "pytest-xdist"]
   a `pytest -n 4 --dist loadgroup -v` run: every grouped test's node id ends in `@<name>` and they
   all run on one worker. A green run proves nothing here, because an ungrouped suite passes too
   until two tests collide.
-- - **A pytest that drops the groups runs serially.** pytest-xdist 3.8.0 groups a test by renaming
-  its node id, and pytest 9.2.0 no longer reads that rename, so with that pair every group spreads
-  over all workers and the run stays green (pytest-xdist issue #1386). bmk asks the installed pair
-  whether the rename still takes effect; when it does not, the suite runs in one process and one
+- **A pytest that drops the groups runs a grouped suite serially.** pytest-xdist 3.8.0 groups a
+  test by renaming its node id, and pytest 9.2.0 no longer reads that rename, so with that pair
+  every group spreads over all workers and the run stays green (pytest-xdist issue #1386). bmk asks
+  the installed pair whether the rename still takes effect; when it does not, it collects the suite
+  once. A suite with no `xdist_group` mark loses nothing and still runs in parallel. A suite that
+  carries the mark, or whose collection fails or takes over 120 s, runs in one process, and one
   stderr line names the cause (in JSON mode it shows only when the stage fails); a `-n` in the
   project's own addopts is overridden with `-n 0`. Keep the marks. Because the check reads the
   installed code rather than version numbers, a pytest-xdist release newer than 3.8.0 with the fix,
   or `pytest<9.2` in the dev extra, brings the parallel run back without any change to bmk's
-  settings. test-all's cells run serially in that case too.
+  settings. test-all decides each cell the same way.
 - **The floor is checked once, by the report.** The parallel run passes
   `--cov-fail-under=0` so pytest-cov does not enforce `fail_under` itself; the `coverage report`
   step that follows does, exactly as after a serial run. A floor failure prints the report table

@@ -503,6 +503,18 @@ def test_the_agent_reads_only_fields_the_request_carries() -> None:
 
 
 @pytest.mark.os_agnostic
+def test_the_venv_slot_is_held_across_the_fresh_removal_the_sync_and_pytest() -> None:
+    """Another run of the same checkout must not delete or re-sync the venv under this run's pytest;
+    tests/test_windows_agent_venv_slots.py proves a held slot sends a second run to its own venv."""
+    script = AGENT_SCRIPT.read_text(encoding="utf-8")
+    gate = script[script.index("function Invoke-Gate {") : script.index("function Invoke-VenvGate {")]
+    assert gate.index("Enter-VenvSlot") < gate.index("-Venv $slot.Venv") < gate.index("$slot.Held.Dispose()")
+    assert "finally" in gate[gate.index("-Venv $slot.Venv") : gate.index("$slot.Held.Dispose()")]
+    body = script[script.index("function Invoke-VenvGate {") :]
+    assert body.index("FRESH - removing") < body.index("-FilePath 'uv'") < body.index("-FilePath $python")
+
+
+@pytest.mark.os_agnostic
 def test_the_agent_writes_the_marker_and_only_what_bmk_parses() -> None:
     script = AGENT_SCRIPT.read_text(encoding="utf-8")
     assert "'BMK-WINDOWS-RESULT '" in script

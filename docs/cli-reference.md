@@ -91,7 +91,13 @@ and sent on ssh's stdin only.
 Nothing is written into the project tree: the venv lives in `%LOCALAPPDATA%\bmk\venvs\<project>-<hash
 of its share path>` (kept between runs), and bytecode, coverage data and the hypothesis database go to
 a per-run `%LOCALAPPDATA%\bmk\runs\<run-id>` that is deleted at the end (runs older than 24 h are
-swept). Coverage is not measured on Windows (`--no-cov` when pytest-cov is loaded); the Linux run
+swept).
+
+Runs never wait for each other. Two checkouts (two worktrees) have different share paths and so
+different venvs. Runs of ONE checkout at the same time each take the first venv nobody is using -
+`<project>-<hash>`, then `<project>-<hash>.1`, `.2` - and say so in one line; a run alone reuses the
+first, warm one. A run holds its venv by keeping `<venv>.lock` open, so a killed run frees it at
+once. `--fresh` rebuilds the venv the run gets. Coverage is not measured on Windows (`--no-cov` when pytest-cov is loaded); the Linux run
 enforces the floor. pyright is not re-run: `make test` already type-checks every `[tool.ci].os`
 platform.
 

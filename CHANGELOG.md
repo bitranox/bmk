@@ -18,6 +18,9 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   `local_share_root`, `password_file`, optional `drive`, `timeout_seconds`); the share password
   is read from the file and sent only on ssh's stdin. Exit codes: 0 passed, 1 tests failed on
   Windows, 2 the gate could not run. `FRESH=1` (`--fresh`) rebuilds the Windows-side venv.
+  Runs never wait for each other: two checkouts use different venvs, and runs of one checkout at
+  the same time each take the first free venv (`<name>`, `<name>.1`, ...), so a run alone keeps
+  reusing the warm one.
 - `make test` (and so `make push` / `make ship`) runs the Windows gate after every Linux stage
   when `[tool.ci].os` lists a `windows-*` runner. Such a project with no `[windows]` config fails
   with one line naming the section; `BMK_SKIP_WINDOWS=1` skips the Windows stage for one run.

@@ -349,7 +349,9 @@ def test_cli_ensure_dry_run_end_to_end(
     production_factory: Callable[[], Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(sys, "platform", "linux")
+    # The real platform, never a faked sys.platform: this test runs the whole CLI, config loading
+    # included, and a faked "linux" on a Windows interpreter sends lib_layered_config's dotenv
+    # search down its POSIX branch, where os.geteuid does not exist. A dry run installs nothing.
     monkeypatch.setattr(
         _ensure,
         "check_prerequisites",

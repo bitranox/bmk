@@ -12,7 +12,8 @@
     a file or a log.
 
     The project is read straight from the mapped share and nothing is written into it:
-    the venv lives under %LOCALAPPDATA%\bmk\venvs (kept between runs), everything a run
+    the venv lives under %LOCALAPPDATA%\bmk\venvs (kept between runs; a run of the same
+    checkout started while another is active takes its own <name>.N slot), everything a run
     writes (bytecode, coverage data, hypothesis database) goes to a per-run directory
     under %LOCALAPPDATA%\bmk\runs, which is deleted at the end; run directories older
     than 24 hours are swept at the start.
@@ -30,6 +31,7 @@ $ErrorActionPreference = 'Stop'
 
 $script:ResultMarker = 'BMK-WINDOWS-RESULT '
 $script:SweepHours = 24
+$script:MaxVenvSlots = 32
 # ERROR_ALREADY_ASSIGNED: the drive letter is mapped already in this logon session.
 $script:AlreadyAssigned = 85
 
@@ -85,6 +87,30 @@ function Connect-Share {
     return $rc
 }
 
+function Enter-VenvSlot {
+    # Runs of one checkout (make test-windows twice, or make push beside make test) must not share
+    # a venv: one run's FRESH removal or sync would pull packages out from under the other's
+    # pytest. Each run takes the first FREE slot - <name>, then <name>.1, <name>.2 - and never
+    # waits, so sequential runs keep reusing the warm <name> venv. A slot is taken by holding its
+    # <venv>.lock open with no sharing; the OS closes it when this process ends, however it ends,
+    # so a killed run frees its slot. The file sits BESIDE the venv because FRESH deletes the venv.
+    param([string]$VenvRoot, [string]$Name)
+    $null = New-Item -ItemType Directory -Force -Path $VenvRoot
+    for ($slot = 0; $slot -lt $script:MaxVenvSlots; $slot++) {
+        $venv = Join-Path $VenvRoot $(if ($slot -eq 0) { $Name } else { "$Name.$slot" })
+        try {
+            $held = [IO.File]::Open($venv + '.lock', [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        } catch [System.IO.IOException] {
+            continue
+        }
+        if ($slot -gt 0) {
+            [Console]::Out.WriteLine("bmk-windows: other runs of this checkout are active; using venv $venv")
+        }
+        return [pscustomobject]@{ Venv = $venv; Held = $held }
+    }
+    throw "all $($script:MaxVenvSlots) venv slots of $Name under $VenvRoot are in use"
+}
+
 function Invoke-StaleRunSweep {
     param([string]$RunRoot)
     $cutoff = (Get-Date).AddHours(-$script:SweepHours)
@@ -130,7 +156,18 @@ function Invoke-Gate {
     if (-not (Test-Path -LiteralPath (Join-Path $projectDir 'pyproject.toml'))) {
         return @{ stage = 'setup'; rc = 1; detail = "no pyproject.toml at $projectDir on the mapped share" }
     }
-    $venv = Join-Path (Join-Path $env:LOCALAPPDATA 'bmk\venvs') $Request.venv_name
+    $slot = Enter-VenvSlot -VenvRoot (Join-Path $env:LOCALAPPDATA 'bmk\venvs') -Name $Request.venv_name
+    try {
+        return Invoke-VenvGate -Request $Request -RunDir $RunDir -ProjectDir $projectDir -Venv $slot.Venv
+    } finally {
+        $slot.Held.Dispose()
+    }
+}
+
+function Invoke-VenvGate {
+    # Everything that reads or writes the run's venv; the caller holds its slot throughout.
+    # PowerShell variable names ignore case: $projectDir and $venv below ARE these parameters.
+    param($Request, [string]$RunDir, [string]$ProjectDir, [string]$Venv)
     if ($Request.fresh -and (Test-Path -LiteralPath $venv)) {
         [Console]::Out.WriteLine("bmk-windows: FRESH - removing $venv")
         Remove-Item -LiteralPath $venv -Recurse -Force
