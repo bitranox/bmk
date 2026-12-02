@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [3.35.0] - 2026-12-02
+
 ### Added
 
 - **A Windows test gate: `bmk test-windows` / `make test-windows`, and the last stage of
