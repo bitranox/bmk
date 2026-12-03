@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [3.36.0] - 2026-12-03
+
 ### Changed
 
 - **`make release` requires a `make test-all` pass for the content it tags.** `make test` checks
