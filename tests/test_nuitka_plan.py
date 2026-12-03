@@ -1,0 +1,155 @@
+"""The build plan: which targets, which entry, which version, and every refusal before anything builds."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from bmk.adapters.stagerunner.helpers._toml_config import PyprojectConfig
+from bmk.adapters.stagerunner.nuitka.plan import BuildPaths, plan_build
+from bmk.adapters.stagerunner.nuitka.settings import NuitkaSettings
+from bmk.domain.errors import ConfigurationError, RefusalError
+from bmk.domain.exe_target import ExeTarget
+
+_ALL_PATHS = BuildPaths(docker=True, windows=True)
+_CLASSIFIERS = ["Programming Language :: Python :: 3.14", "Programming Language :: Python :: 3.15"]
+
+
+def _config(*, table: dict[str, Any] | None = None, classifiers: list[str] | None = None) -> PyprojectConfig:
+    data: dict[str, Any] = {
+        "project": {
+            "name": "mytool",
+            "version": "1.2.3",
+            "classifiers": _CLASSIFIERS if classifiers is None else classifiers,
+            "scripts": {"mytool": "mytool.cli:main", "mytool-admin": "mytool.admin:main"},
+        },
+    }
+    if table is not None:
+        data["tool"] = {"bmk": {"nuitka": table}}
+    return PyprojectConfig.model_validate(data)
+
+
+def _targets(*names: str) -> tuple[ExeTarget, ...]:
+    return tuple(ExeTarget.parse(name) for name in names)
+
+
+@pytest.mark.os_agnostic
+def test_the_table_decides_targets_entry_and_extra_arguments() -> None:
+    table = {
+        "targets": ["windows-x86_64", "linux-x86_64-manylinux"],
+        "entry": "mytool-admin",
+        "nuitka-args": ["--lto=no"],
+    }
+
+    plan = plan_build(
+        _config(table=table), requested=(), entry="", dirty=False, settings=NuitkaSettings(), paths=_ALL_PATHS
+    )
+
+    assert plan.targets == _targets("windows-x86_64", "linux-x86_64-manylinux")
+    assert (plan.entry, plan.entry_point, plan.nuitka_args) == ("mytool-admin", "mytool.admin:main", ("--lto=no",))
+    assert (plan.version, plan.dirty) == ("1.2.3", False)
+
+
+@pytest.mark.os_agnostic
+def test_requested_targets_replace_the_table_and_keep_its_entry() -> None:
+    table = {"targets": ["windows-x86_64"], "entry": "mytool-admin"}
+
+    plan = plan_build(
+        _config(table=table),
+        requested=("linux-x86_64-debian-bookworm",),
+        entry="",
+        dirty=True,
+        settings=NuitkaSettings(),
+        paths=_ALL_PATHS,
+    )
+
+    assert plan.targets == _targets("linux-x86_64-debian-bookworm")
+    assert (plan.entry, plan.dirty) == ("mytool-admin", True)
+
+
+@pytest.mark.os_agnostic
+def test_a_project_without_the_table_builds_a_requested_target_from_its_first_script() -> None:
+    plan = plan_build(
+        _config(), requested=("windows-x86_64",), entry="", dirty=False, settings=NuitkaSettings(), paths=_ALL_PATHS
+    )
+
+    assert (plan.entry, plan.entry_point, plan.nuitka_args) == ("mytool", "mytool.cli:main", ())
+
+
+@pytest.mark.os_agnostic
+def test_an_explicit_entry_wins_over_the_table() -> None:
+    plan = plan_build(
+        _config(table={"targets": ["windows-x86_64"], "entry": "mytool-admin"}),
+        requested=(),
+        entry="mytool",
+        dirty=False,
+        settings=NuitkaSettings(),
+        paths=_ALL_PATHS,
+    )
+
+    assert plan.entry_point == "mytool.cli:main"
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("requested", "entry", "match"),
+    [
+        ((), "", "no targets"),
+        (("linux-x86_64",), "", "linux-x86_64"),
+        (("windows-x86_64", "windows-x86_64"), "", "twice"),
+        (("windows-x86_64",), "nope", "'nope' is not in"),
+    ],
+    ids=["no-targets", "malformed", "duplicate", "unknown-entry"],
+)
+def test_a_bad_request_is_a_configuration_refusal(requested: tuple[str, ...], entry: str, match: str) -> None:
+    with pytest.raises(ConfigurationError, match=match):
+        plan_build(
+            _config(), requested=requested, entry=entry, dirty=False, settings=NuitkaSettings(), paths=_ALL_PATHS
+        )
+
+
+@pytest.mark.os_agnostic
+def test_a_project_without_the_build_minor_is_refused() -> None:
+    config = _config(classifiers=["Programming Language :: Python :: 3.14"])
+
+    with pytest.raises(RefusalError, match=r"compiled only on Python 3\.15"):
+        plan_build(
+            config, requested=("windows-x86_64",), entry="", dirty=False, settings=NuitkaSettings(), paths=_ALL_PATHS
+        )
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("target", "paths", "reason"),
+    [
+        ("linux-aarch64-manylinux", _ALL_PATHS, "aarch64"),
+        ("windows-aarch64", _ALL_PATHS, "aarch64"),
+        ("linux-x86_64-debian", BuildPaths(docker=False, windows=True), "docker"),
+        ("windows-x86_64", BuildPaths(docker=True, windows=False), "[windows]"),
+    ],
+    ids=["linux-arm", "windows-arm", "no-docker", "no-windows-host"],
+)
+def test_a_target_without_a_build_path_here_is_refused_by_name(target: str, paths: BuildPaths, reason: str) -> None:
+    with pytest.raises(RefusalError) as caught:
+        plan_build(_config(), requested=(target,), entry="", dirty=False, settings=NuitkaSettings(), paths=paths)
+
+    assert target in str(caught.value)
+    assert reason in str(caught.value)
+
+
+@pytest.mark.os_agnostic
+def test_every_unbuildable_target_is_named_in_one_refusal() -> None:
+    with pytest.raises(RefusalError) as caught:
+        plan_build(
+            _config(),
+            requested=("windows-x86_64", "linux-aarch64-debian", "linux-x86_64-manylinux"),
+            entry="",
+            dirty=False,
+            settings=NuitkaSettings(),
+            paths=BuildPaths(docker=False, windows=True),
+        )
+
+    assert "linux-aarch64-debian" in str(caught.value)
+    assert "linux-x86_64-manylinux" in str(caught.value)
+    assert "windows-x86_64" not in str(caught.value)

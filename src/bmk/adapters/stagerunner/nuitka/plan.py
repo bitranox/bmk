@@ -1,0 +1,149 @@
+"""What one run of ``bmk build-exe`` (or a release) builds, decided before anything builds.
+
+Every refusal happens here, so a run that starts building has a target list it can finish: a
+malformed or repeated target, an entry that is not a console script, a project that does not
+declare the Python minor executables are compiled on, and a target this machine has no build
+path for. The last kind names every such target in one message rather than the first one only.
+
+Contents:
+    * :class:`BuildPaths` - which build paths this machine has.
+    * :class:`BuildPlan` - the resolved targets, entry, version and extra Nuitka arguments.
+    * :func:`plan_build` - resolve and refuse.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, NamedTuple
+
+from bmk.domain.enums import ExeArch, ExeOS
+from bmk.domain.errors import ConfigurationError, RefusalError
+from bmk.domain.exe_target import ExeTarget, ExeTargetError
+
+from .settings import load_nuitka_project, require_build_python, resolve_entry
+
+if TYPE_CHECKING:
+    from ..helpers._toml_config import PyprojectConfig
+    from .settings import NuitkaSettings
+
+__all__ = ["BuildPaths", "BuildPlan", "plan_build"]
+
+_PYTHON_CLASSIFIER = "Programming Language :: Python :: "
+
+
+class BuildPaths(NamedTuple):
+    """Which build paths this machine has.
+
+    Attributes:
+        docker: docker and a uv binary are on PATH, so Linux x86_64 targets can be built.
+        windows: bmk's ``[windows]`` section is configured, so the Windows target can be built.
+    """
+
+    docker: bool
+    windows: bool
+
+
+class BuildPlan(NamedTuple):
+    """One run's executables.
+
+    Attributes:
+        targets: The targets, in the order they were listed.
+        entry: The console script the executables run; it names the asset files.
+        entry_point: That script's ``module:function``.
+        version: The project's version.
+        dirty: The working tree has uncommitted changes, so the assets carry ``+dirty``.
+        nuitka_args: Extra Nuitka arguments from the project's table.
+    """
+
+    targets: tuple[ExeTarget, ...]
+    entry: str
+    entry_point: str
+    version: str
+    dirty: bool
+    nuitka_args: tuple[str, ...] = ()
+
+
+def plan_build(
+    config: PyprojectConfig,
+    *,
+    requested: tuple[str, ...],
+    entry: str,
+    dirty: bool,
+    settings: NuitkaSettings,
+    paths: BuildPaths,
+) -> BuildPlan:
+    """Resolve what to build, or refuse before anything builds.
+
+    Args:
+        config: The project's ``pyproject.toml``.
+        requested: Target names from ``--target``; empty builds the table's list.
+        entry: A console script from ``--entry``; empty takes the table's, else the first one.
+        dirty: Whether the working tree has uncommitted changes.
+        settings: bmk's ``[nuitka]`` section.
+        paths: The build paths this machine has.
+
+    Returns:
+        The plan.
+
+    Raises:
+        ConfigurationError: No targets, a malformed or repeated target, a malformed table, or
+            an entry that is not a console script.
+        RefusalError: The project does not declare the build minor, or a target has no build
+            path on this machine.
+    """
+    scripts = config.project.scripts
+    table = load_nuitka_project(config.tool.bmk, scripts=scripts)
+    targets = _requested_targets(requested) if requested else (table.targets if table else ())
+    if not targets:
+        raise ConfigurationError("no targets: list them in [tool.bmk.nuitka] targets or pass --target")
+    if entry or table is None:
+        name, entry_point = resolve_entry(entry, scripts=scripts)
+    else:
+        name, entry_point = table.entry, table.entry_point
+    require_build_python(_declared_minors(config.project.classifiers), python=settings.python)
+    _require_build_paths(targets, paths)
+    return BuildPlan(
+        targets=targets,
+        entry=name,
+        entry_point=entry_point,
+        version=config.project.version,
+        dirty=dirty,
+        nuitka_args=table.nuitka_args if table else (),
+    )
+
+
+def _requested_targets(names: tuple[str, ...]) -> tuple[ExeTarget, ...]:
+    """The ``--target`` names parsed, each at most once."""
+    targets: list[ExeTarget] = []
+    for name in names:
+        try:
+            target = ExeTarget.parse(name)
+        except ExeTargetError as exc:
+            raise ConfigurationError(f"--target: {exc}") from None
+        if target in targets:
+            raise ConfigurationError(f"--target: {target.name!r} is given twice")
+        targets.append(target)
+    return tuple(targets)
+
+
+def _declared_minors(classifiers: tuple[str, ...]) -> tuple[str, ...]:
+    """The ``X.Y`` of every ``Programming Language :: Python :: X.Y`` classifier."""
+    minors = (
+        text.removeprefix(_PYTHON_CLASSIFIER).strip() for text in classifiers if text.startswith(_PYTHON_CLASSIFIER)
+    )
+    return tuple(minor for minor in minors if minor.count(".") == 1)
+
+
+def _require_build_paths(targets: tuple[ExeTarget, ...], paths: BuildPaths) -> None:
+    """Refuse every target this machine cannot build, all named in one message."""
+    missing = [f"{target.name} ({reason})" for target in targets if (reason := _no_build_path(target, paths))]
+    if missing:
+        raise RefusalError("no build path on this machine for: " + "; ".join(missing))
+
+
+def _no_build_path(target: ExeTarget, paths: BuildPaths) -> str:
+    """Why ``target`` cannot be built here, or empty when it can."""
+    if target.arch is not ExeArch.X86_64:
+        return f"{target.arch.value} builds are not available yet; only x86_64 is built"
+    if target.os is ExeOS.WINDOWS:
+        return "" if paths.windows else "needs bmk's [windows] section, the host the Windows build runs on"
+    return "" if paths.docker else "needs docker and a uv binary on PATH"
