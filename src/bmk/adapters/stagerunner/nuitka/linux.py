@@ -14,7 +14,6 @@ run whatever happened, because killing the ``docker`` client alone leaves the co
 Contents:
     * :data:`BUILD_SCRIPT` - the container-side script.
     * :class:`LinuxBuildRequest` - one target's build.
-    * :class:`LinuxBuildResult` - the binary and its facts, or why there is none.
     * :class:`DockerRun` - how a docker run is carried out (injectable).
     * :func:`image_for` / :func:`interpreter_for` - a target's image and its Python.
     * :func:`docker_argv` - the ``docker run`` command line.
@@ -26,7 +25,6 @@ Contents:
 from __future__ import annotations
 
 import collections
-import hashlib
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,6 +33,7 @@ from typing import TYPE_CHECKING, NamedTuple, Protocol
 from bmk.domain.enums import ExeArch, ExeOS, LinuxBase
 
 from ..bounded import Bounded, run_bounded
+from .result import BuildResult, measure
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -48,7 +47,6 @@ __all__ = [
     "BUILD_SCRIPT",
     "DockerRun",
     "LinuxBuildRequest",
-    "LinuxBuildResult",
     "build_linux",
     "docker_argv",
     "docker_run",
@@ -64,7 +62,6 @@ BUILD_SCRIPT = Path(__file__).resolve().parent / "linux_build.sh"
 _RESULT = re.compile(r"BMK_NUITKA_RESULT glibc=([0-9]+\.[0-9]+) file=([A-Za-z0-9._+-]+)")
 _TAIL_LINES = 40
 _REMOVE_TIMEOUT_SECONDS = 60
-_HASH_CHUNK = 1 << 20
 _NO_RESULT = "the build ended without a result line"
 # Where the container sees what bmk mounts; linux_build.sh uses the same paths.
 _SRC, _OUT, _UV, _SCRIPT = "/src", "/out", "/usr/local/bin/bmk-uv", "/bmk/linux_build.sh"
@@ -92,29 +89,6 @@ class LinuxBuildRequest(NamedTuple):
     container: str
     owner: str = ""
     nuitka_args: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True, slots=True)
-class LinuxBuildResult:
-    """A finished build: the binary and its facts, or the reason there is none.
-
-    Attributes:
-        ok: The binary was built, passed its smoke test and is at :attr:`path`.
-        path: The binary, when ``ok``.
-        glibc: The glibc the binary needs (``2.28``), when ``ok``.
-        size: The binary's size in bytes, when ``ok``.
-        sha256: The binary's SHA-256 in hex, when ``ok``.
-        problem: Why the build failed, when not ``ok``.
-        tail: The last lines of the build log, for a failure report.
-    """
-
-    ok: bool
-    path: Path | None = None
-    glibc: str = ""
-    size: int = 0
-    sha256: str = ""
-    problem: str = ""
-    tail: tuple[str, ...] = ()
 
 
 class DockerRun(Protocol):
@@ -210,7 +184,7 @@ class _Log:
 
 def build_linux(
     request: LinuxBuildRequest, settings: NuitkaSettings, *, run: DockerRun, uv_binary: Path, sink: OutputSink
-) -> LinuxBuildResult:
+) -> BuildResult:
     """Build one Linux target and check what came out.
 
     A binary left in ``out_dir`` by an earlier build is removed first, so a build that writes
@@ -239,9 +213,9 @@ def build_linux(
     verdict = _last_line_result(tail)
     problem = _problem(ended, verdict, request, settings)
     if problem or verdict is None:
-        return LinuxBuildResult(ok=False, problem=problem or _NO_RESULT, tail=tail)
-    size, sha256 = _measure(binary)
-    return LinuxBuildResult(ok=True, path=binary, glibc=verdict[0], size=size, sha256=sha256, tail=tail)
+        return BuildResult(ok=False, problem=problem or _NO_RESULT, tail=tail)
+    size, sha256 = measure(binary)
+    return BuildResult(ok=True, path=binary, glibc=verdict[0], size=size, sha256=sha256, tail=tail)
 
 
 def docker_run(argv: list[str], *, container: str, timeout: float, on_line: Callable[[str], None]) -> Bounded:
@@ -283,17 +257,6 @@ def _last_line_result(tail: tuple[str, ...]) -> tuple[str, str] | None:
     """The verdict on the log's last non-empty line; a verdict anywhere else does not count."""
     last = next((line for line in reversed(tail) if line.strip()), "")
     return parse_result(last)
-
-
-def _measure(path: Path) -> tuple[int, str]:
-    """The file's size and SHA-256, read in chunks so a large binary never sits in memory."""
-    digest = hashlib.sha256()
-    size = 0
-    with path.open("rb") as stream:
-        while chunk := stream.read(_HASH_CHUNK):
-            digest.update(chunk)
-            size += len(chunk)
-    return size, digest.hexdigest()
 
 
 def _require_linux_x86_64(target: ExeTarget) -> None:
