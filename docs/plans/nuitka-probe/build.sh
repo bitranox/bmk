@@ -17,24 +17,33 @@ fi
 if [ -f /opt/_internal/static-libs-for-embedding-only.tar.xz ]; then
     (cd /opt/_internal && tar xf static-libs-for-embedding-only.tar.xz)
 fi
-echo "PROBE gcc $(gcc -dumpfullversion 2>/dev/null || echo none) patchelf $(patchelf --version 2>/dev/null || echo none)"
+gcc_version=$(gcc -dumpfullversion 2>/dev/null || echo none)
+patchelf_version=$(patchelf --version 2>/dev/null || echo none)
+echo "PROBE gcc $gcc_version patchelf $patchelf_version"
 case "$spec" in
-    uv:*) uv python install "${spec#uv:}" >/dev/null 2>&1
-          python=$(uv python find "${spec#uv:}") ;;
+    uv:*)
+        uv python install "${spec#uv:}" >/dev/null 2>&1
+        python=$(uv python find "${spec#uv:}")
+        ;;
     *) python=$spec ;;
 esac
 echo "PROBE interpreter: $python"
-"$python" -c 'import sys, os, sysconfig; print("PROBE python", sys.version.split()[0], "glibc", os.confstr("CS_GNU_LIBC_VERSION"), "shared", sysconfig.get_config_var("Py_ENABLE_SHARED"))'
+"$python" -c 'import sys, os, sysconfig
+print("PROBE python", sys.version.split()[0], "glibc", os.confstr("CS_GNU_LIBC_VERSION"),
+      "shared", sysconfig.get_config_var("Py_ENABLE_SHARED"))'
 uv venv -q --python "$python" /tmp/venv
 mkdir -p /tmp/src && cp -a /src/. /tmp/src/
 uv pip install -q --python /tmp/venv/bin/python /tmp/src "nuitka>=4.4.1" zstandard ordered-set
 module=${entry%%:*}
 func=${entry#*:}
-printf 'import sys\nfrom %s import %s\nsys.exit(%s())\n' "$module" "$func" "$func" > /tmp/launcher.py
+printf 'import sys\nfrom %s import %s\nsys.exit(%s())\n' "$module" "$func" "$func" >/tmp/launcher.py
 /tmp/venv/bin/python -m nuitka --version | head -1 | sed 's/^/PROBE nuitka /'
 /tmp/venv/bin/python -m nuitka --mode=onefile --assume-yes-for-downloads \
-    --output-dir=/tmp/build --output-filename="$name" /tmp/launcher.py > /tmp/nuitka.log 2>&1 || {
-    echo "PROBE BUILD FAILED"; tail -40 /tmp/nuitka.log; exit 1; }
+    --output-dir=/tmp/build --output-filename="$name" /tmp/launcher.py >/tmp/nuitka.log 2>&1 || {
+    echo "PROBE BUILD FAILED"
+    tail -40 /tmp/nuitka.log
+    exit 1
+}
 end=$(date +%s)
 echo "PROBE build seconds $((end - start))"
 ls -l "/tmp/build/$name" | awk '{print "PROBE size", $5}'

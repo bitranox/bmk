@@ -25,7 +25,6 @@ Contents:
 
 from __future__ import annotations
 
-import os
 import shutil
 import sys
 import uuid
@@ -49,6 +48,9 @@ from .linux import image_for
 from .plan import BuildPaths, BuildPlan, plan_build
 from .run import RunReport, TargetBuilder, run_builds
 from .settings import NuitkaSettings, parse_nuitka_settings
+
+if sys.platform != "win32":  # the caller's ids exist only on POSIX; docker on Windows needs none
+    from os import getgid, getuid
 
 if TYPE_CHECKING:
     from ..output import OutputSink, SupportsWrite
@@ -103,7 +105,7 @@ class Machine(NamedTuple):
     def detect(cls) -> Machine:
         """Read docker, uv and the caller's ids from this machine."""
         uv = shutil.which("uv")
-        owner = "" if sys.platform == "win32" else f"{os.getuid()}:{os.getgid()}"
+        owner = "" if sys.platform == "win32" else f"{getuid()}:{getgid()}"
         return cls(docker=shutil.which("docker") is not None, uv_binary=Path(uv).resolve() if uv else None, owner=owner)
 
 

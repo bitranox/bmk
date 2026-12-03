@@ -45,8 +45,8 @@ fi
 "$uv" pip install -q --python /tmp/venv/bin/python "$nuitka_requirement" zstandard ordered-set
 
 module=${entry%%:*}
-function=${entry#*:}
-printf 'import sys\nfrom %s import %s\nsys.exit(%s())\n' "$module" "$function" "$function" >/tmp/launcher.py
+func=${entry#*:}
+printf 'import sys\nfrom %s import %s\nsys.exit(%s())\n' "$module" "$func" "$func" >/tmp/launcher.py
 
 /tmp/venv/bin/python -m nuitka --mode=onefile --assume-yes-for-downloads \
     --output-dir=/tmp/build --output-filename="$name" "$@" /tmp/launcher.py
