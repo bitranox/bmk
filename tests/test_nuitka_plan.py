@@ -139,6 +139,21 @@ def test_a_target_without_a_build_path_here_is_refused_by_name(target: str, path
 
 
 @pytest.mark.os_agnostic
+def test_a_refused_windows_section_is_named_with_its_problems_not_as_missing() -> None:
+    paths = BuildPaths(docker=True, windows=False, windows_refused=("windows.host: field required",))
+
+    with pytest.raises(RefusalError) as caught:
+        plan_build(
+            _config(), requested=("windows-x86_64",), entry="", dirty=False, settings=NuitkaSettings(), paths=paths
+        )
+
+    assert str(caught.value) == (
+        "no build path on this machine for: windows-x86_64 "
+        "(bmk's [windows] section is refused: windows.host: field required)"
+    )
+
+
+@pytest.mark.os_agnostic
 def test_every_unbuildable_target_is_named_in_one_refusal() -> None:
     with pytest.raises(RefusalError) as caught:
         plan_build(

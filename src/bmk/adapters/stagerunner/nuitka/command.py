@@ -16,6 +16,8 @@ turns into its exit code (a precondition: 2, as test-windows; a bad argument or 
 Contents:
     * :class:`BuildExeOptions` - what the command line asked for.
     * :class:`Machine` - what this machine offers; :meth:`Machine.detect` reads it.
+    * :class:`TargetRequest`, :class:`BuildOutcome` - what one build run is asked for, and what it made.
+    * :func:`build_targets` - plan and build: the core shared with a release's build stage.
     * :func:`build_exe` - run the command.
     * :func:`describe_targets` - the ``--list-targets`` lines.
 """
@@ -49,9 +51,17 @@ from .settings import NuitkaSettings, parse_nuitka_settings
 
 if TYPE_CHECKING:
     from ..output import OutputSink, SupportsWrite
-    from ..windows.settings import WindowsSettings
+    from ..windows.settings import WindowsConfig, WindowsSettings
 
-__all__ = ["BuildExeOptions", "Machine", "build_exe", "describe_targets"]
+__all__ = [
+    "BuildExeOptions",
+    "BuildOutcome",
+    "Machine",
+    "TargetRequest",
+    "build_exe",
+    "build_targets",
+    "describe_targets",
+]
 
 _DEFAULT_OUT = Path("dist") / "exe"
 
@@ -105,6 +115,98 @@ class _Discard:
         return ""
 
 
+class TargetRequest(NamedTuple):
+    """Which targets to build, from which entry, into where.
+
+    Attributes:
+        requested: Target names; empty builds the project table's list.
+        entry: A ``[project.scripts]`` name; empty takes the table's, else the first.
+        out_dir: Where the assets land.
+    """
+
+    requested: tuple[str, ...]
+    entry: str
+    out_dir: Path
+
+
+class BuildOutcome(NamedTuple):
+    """What one build run planned and produced.
+
+    Attributes:
+        plan: The plan the run followed.
+        report: The assets built and the targets that failed.
+        tree: The clean tree's hash; empty when the tree was dirty.
+    """
+
+    plan: BuildPlan
+    report: RunReport
+    tree: str
+
+
+def build_targets(
+    project_dir: Path,
+    request: TargetRequest,
+    *,
+    settings: NuitkaSettings,
+    windows: WindowsConfig,
+    machine: Machine,
+    sink: OutputSink,
+) -> BuildOutcome:
+    """Plan and build the targets: the core of ``bmk build-exe`` and of a release's build stage.
+
+    Args:
+        project_dir: The project whose working tree is built.
+        request: Which targets, which entry, and the output directory.
+        settings: bmk's ``[nuitka]`` section.
+        windows: bmk's ``[windows]`` section, or why it was refused.
+        machine: What this machine offers.
+        sink: Where build output streams.
+
+    Returns:
+        The plan, the run's report and the clean tree's hash.
+
+    Raises:
+        RefusalError: Anything refused before a build starts.
+    """
+    config = load_pyproject_config(project_dir / "pyproject.toml")
+    tree = clean_tree(project_dir)
+    paths = BuildPaths(
+        docker=machine.docker and machine.uv_binary is not None,
+        windows=windows.settings is not None,
+        windows_refused=windows.problems,
+    )
+    plan = plan_build(
+        config, requested=request.requested, entry=request.entry, dirty=tree is None, settings=settings, paths=paths
+    )
+    state = bmk_state_dir(project_dir)
+    if state is None:
+        raise RefusalError(f"build-exe builds a git repository's working tree; {project_dir} is not in one")
+    work_root = state / "nuitka"
+    password = _windows_password(plan, windows.settings, work_root)
+    run_id = uuid.uuid4().hex[:12]
+    builder = machine.builder or DispatchingBuilder(
+        settings=settings,
+        run_id=run_id,
+        entry_point=plan.entry_point,
+        sink=sink,
+        nuitka_args=plan.nuitka_args,
+        uv_binary=machine.uv_binary,
+        owner=machine.owner,
+        windows=windows.settings,
+        password=password,
+    )
+    cache_root = work_root / "cache"
+    if tree is not None:
+        key = cache_key(tree, settings=settings, entry_point=plan.entry_point, nuitka_args=plan.nuitka_args)
+        builder = CachedBuilder(builder, entry_dir=cache_root / key)
+    report = run_builds(
+        plan, project_dir=project_dir, work_root=work_root, out_dir=request.out_dir, builder=builder, run_id=run_id
+    )
+    if tree is not None:
+        prune_cache(cache_root)
+    return BuildOutcome(plan=plan, report=report, tree=tree or "")
+
+
 def build_exe(
     project_dir: Path,
     options: BuildExeOptions,
@@ -128,51 +230,20 @@ def build_exe(
     Raises:
         RefusalError: Anything refused before a build starts.
     """
-    settings = parse_nuitka_settings(sections[0])
-    windows_config = parse_windows_config(sections[1])
-    config = load_pyproject_config(project_dir / "pyproject.toml")
-    tree = clean_tree(project_dir)
-    paths = BuildPaths(
-        docker=machine.docker and machine.uv_binary is not None, windows=windows_config.settings is not None
+    request = TargetRequest(
+        requested=options.requested, entry=options.entry, out_dir=options.out_dir or project_dir / _DEFAULT_OUT
     )
-    plan = plan_build(
-        config,
-        requested=options.requested,
-        entry=options.entry,
-        dirty=tree is None,
-        settings=settings,
-        paths=paths,
-    )
-    state = bmk_state_dir(project_dir)
-    if state is None:
-        raise RefusalError(f"build-exe builds a git repository's working tree; {project_dir} is not in one")
-    work_root = state / "nuitka"
-    password = _windows_password(plan, windows_config.settings, work_root)
-    run_id = uuid.uuid4().hex[:12]
     sink: OutputSink = PassthroughSink(sys.stderr) if options.human else _Discard()
-    builder = machine.builder or DispatchingBuilder(
-        settings=settings,
-        run_id=run_id,
-        entry_point=plan.entry_point,
+    outcome = build_targets(
+        project_dir,
+        request,
+        settings=parse_nuitka_settings(sections[0]),
+        windows=parse_windows_config(sections[1]),
+        machine=machine,
         sink=sink,
-        nuitka_args=plan.nuitka_args,
-        uv_binary=machine.uv_binary,
-        owner=machine.owner,
-        windows=windows_config.settings,
-        password=password,
     )
-    cache_root = work_root / "cache"
-    if tree is not None:
-        key = cache_key(tree, settings=settings, entry_point=plan.entry_point, nuitka_args=plan.nuitka_args)
-        builder = CachedBuilder(builder, entry_dir=cache_root / key)
-    out_dir = options.out_dir or project_dir / _DEFAULT_OUT
-    report = run_builds(
-        plan, project_dir=project_dir, work_root=work_root, out_dir=out_dir, builder=builder, run_id=run_id
-    )
-    if tree is not None:
-        prune_cache(cache_root)
-    out.write(_render(plan, report, human=options.human))
-    return 1 if report.failed else 0
+    out.write(_render(outcome.plan, outcome.report, human=options.human))
+    return 1 if outcome.report.failed else 0
 
 
 def _windows_password(plan: BuildPlan, windows: WindowsSettings | None, work_root: Path) -> str:

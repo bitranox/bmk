@@ -36,10 +36,13 @@ class BuildPaths(NamedTuple):
     Attributes:
         docker: docker and a uv binary are on PATH, so Linux x86_64 targets can be built.
         windows: bmk's ``[windows]`` section is configured, so the Windows target can be built.
+        windows_refused: Why the ``[windows]`` section was refused, one line per value; empty when
+            it is valid or absent.
     """
 
     docker: bool
     windows: bool
+    windows_refused: tuple[str, ...] = ()
 
 
 class BuildPlan(NamedTuple):
@@ -145,5 +148,9 @@ def _no_build_path(target: ExeTarget, paths: BuildPaths) -> str:
     if target.arch is not ExeArch.X86_64:
         return f"{target.arch.value} builds are not available yet; only x86_64 is built"
     if target.os is ExeOS.WINDOWS:
-        return "" if paths.windows else "needs bmk's [windows] section, the host the Windows build runs on"
+        if paths.windows:
+            return ""
+        if paths.windows_refused:
+            return "bmk's [windows] section is refused: " + "; ".join(paths.windows_refused)
+        return "needs bmk's [windows] section, the host the Windows build runs on"
     return "" if paths.docker else "needs docker and a uv binary on PATH"
