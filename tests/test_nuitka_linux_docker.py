@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from nuitka_e2e_project import ENTRY_POINT, GREETING, NAME, write_hello_project
 
 from bmk.adapters.stagerunner.nuitka.linux import LinuxBuildRequest, build_linux, docker_run
 from bmk.adapters.stagerunner.nuitka.settings import NuitkaSettings
@@ -28,41 +29,6 @@ pytestmark = [
     pytest.mark.skipif(shutil.which("uv") is None, reason="needs a uv binary to mount"),
 ]
 
-_PYPROJECT = """\
-[build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
-
-[project]
-name = "hello-exe"
-version = "0.1.0"
-requires-python = ">=3.10"
-
-[project.scripts]
-hello-exe = "hello_exe.cli:main"
-"""
-
-_CLI = """\
-import sys
-
-
-def main() -> int:
-    if sys.argv[1:] == ["--version"]:
-        print("hello-exe 0.1.0")
-        return 0
-    print("hello from a compiled binary")
-    return 0
-"""
-
-
-def _project(root: Path) -> Path:
-    package = root / "src" / "hello_exe"
-    package.mkdir(parents=True)
-    (package / "__init__.py").write_text("", encoding="utf-8")
-    (package / "cli.py").write_text(_CLI, encoding="utf-8")
-    (root / "pyproject.toml").write_text(_PYPROJECT, encoding="utf-8")
-    return root
-
 
 def _owner() -> str:
     if sys.platform == "win32":
@@ -76,10 +42,10 @@ def test_a_console_script_is_built_into_a_working_onefile_binary(tmp_path: Path,
     assert uv is not None
     request = LinuxBuildRequest(
         target=ExeTarget.parse(target),
-        project_dir=_project(tmp_path / "proj"),
+        project_dir=write_hello_project(tmp_path / "proj"),
         out_dir=tmp_path / "out",
-        name="hello-exe",
-        entry_point="hello_exe.cli:main",
+        name=NAME,
+        entry_point=ENTRY_POINT,
         container=f"bmk-nuitka-it-{os.getpid()}",
         owner=_owner(),
     )
@@ -93,4 +59,4 @@ def test_a_console_script_is_built_into_a_working_onefile_binary(tmp_path: Path,
     stat = result.path.stat()
     assert f"{stat.st_uid}:{stat.st_gid}" == _owner()
     ran = subprocess.run([str(result.path)], capture_output=True, text=True, check=False, timeout=60)
-    assert (ran.returncode, ran.stdout.strip()) == (0, "hello from a compiled binary")
+    assert (ran.returncode, ran.stdout.strip()) == (0, GREETING)
