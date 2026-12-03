@@ -105,18 +105,18 @@ def test_recording_writes_nothing_into_the_work_tree(tmp_path: Path, committed: 
 
 @pytest.mark.os_agnostic
 @pytest.mark.parametrize(
-    ("change", "clean"),
+    ("name", "clean"),
     [
-        pytest.param(lambda p: (p / "pyproject.toml").write_text("changed\n", encoding="utf-8"), False, id="tracked-edit"),
-        pytest.param(lambda p: (p / "new_test.py").write_text("x = 1\n", encoding="utf-8"), False, id="untracked-file"),
-        pytest.param(lambda p: (p / "ignored.txt").write_text("x\n", encoding="utf-8"), True, id="ignored-file"),
+        pytest.param("pyproject.toml", False, id="tracked-edit"),
+        pytest.param("new_test.py", False, id="untracked-file"),
+        pytest.param("ignored.txt", True, id="ignored-file"),
     ],
 )
 def test_only_a_gitignored_file_leaves_the_tree_clean(
-    tmp_path: Path, committed: Callable[..., None], change: Callable[[Path], object], clean: bool
+    tmp_path: Path, committed: Callable[..., None], name: str, clean: bool
 ) -> None:
     _ = committed
-    change(tmp_path)
+    (tmp_path / name).write_text("changed\n", encoding="utf-8")
     assert (record.clean_tree(tmp_path) is not None) is clean
 
 

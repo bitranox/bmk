@@ -254,6 +254,7 @@ def _wire_ship(
     """
     monkeypatch.setattr(ship_cmd.shutil, "which", _which(gh))
     monkeypatch.setattr("bmk.adapters.cli.commands.push_cmd.run_push", _record(order, "push"))
+
     def _test_all(*, human: bool = False) -> None:
         _ = human
         order.append("test-all")

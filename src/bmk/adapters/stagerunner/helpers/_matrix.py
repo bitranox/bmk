@@ -33,7 +33,6 @@ from typing import TYPE_CHECKING, NamedTuple
 from pydantic import ValidationError
 
 from bmk.adapters.stagerunner.helpers._coverage import CoverageConfig
-from bmk.adapters.stagerunner.helpers._testall_record import clean_tree, head_tree, record_pass
 from bmk.adapters.stagerunner.helpers._parallel import (
     ParallelSupport,
     PytestPlugins,
@@ -43,6 +42,7 @@ from bmk.adapters.stagerunner.helpers._parallel import (
     split_workers,
     xdist_args,
 )
+from bmk.adapters.stagerunner.helpers._testall_record import clean_tree, head_tree, record_pass
 from bmk.adapters.stagerunner.helpers._toml_config import describe_validation_error, load_pyproject_config
 from bmk.adapters.stagerunner.project import free_threaded_targets, pyright_runs
 from bmk.adapters.stagerunner.venv import (
