@@ -8,10 +8,12 @@ project, so a linter never reads a file the project does not own.
 Contents
 --------
 * ``find_project_files`` -- The project's files ending in a suffix, sorted.
+* ``iter_project_files`` -- Every file of the project, one at a time.
 
 System Role
 -----------
-Shared by ``_shellcheck.py`` and ``_psscriptanalyzer.py``. Inside a git work tree it
+Shared by ``_shellcheck.py`` and ``_psscriptanalyzer.py``, and by the executable build,
+which copies the project's files into a clean build tree. Inside a git work tree it
 lists tracked files plus untracked files git does not ignore, so a scratch script in a
 gitignored directory is not linted; outside one it walks the directory. Either way,
 vendored directories, virtualenvs and nested checkouts are dropped.
@@ -22,11 +24,11 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
-    from pathlib import Path
+    from collections.abc import Iterable, Iterator
 
 _EXCLUDED_DIRS: tuple[str, ...] = (
     "node_modules",
@@ -53,7 +55,9 @@ _GIT_INHERITED_VARS: frozenset[str] = frozenset(
     }
 )
 
-__all__ = ["find_project_files", "git_listed_files"]
+__all__ = ["find_project_files", "git_listed_files", "iter_project_files"]
+
+_LISTING_CHUNK = 64 * 1024
 
 
 def find_project_files(project_dir: Path, suffix: str) -> list[Path]:
@@ -114,11 +118,71 @@ def git_listed_files(project_dir: Path, suffix: str, *, case_insensitive: bool) 
     return [project_dir / os.fsdecode(name) for name in listing.stdout.split(b"\0") if name]
 
 
+def iter_project_files(project_dir: Path) -> Iterator[Path]:
+    """Every file of the project, one at a time, as git counts the project's files.
+
+    Inside a git work tree whose repository does not ignore ``project_dir``, the candidates
+    are git's tracked files plus untracked files no ``.gitignore`` excludes, read as git
+    writes them; otherwise a walk of the directory, which never descends into a virtualenv,
+    ``node_modules`` or ``.git``. Either way a file under a virtualenv, ``node_modules``,
+    ``.git`` or a nested checkout is dropped, and so is a tracked file deleted from the work
+    tree. Nothing is collected, so memory does not grow with the size of the project.
+
+    Args:
+        project_dir: Root directory of the project.
+
+    Yields:
+        Each existing file of the project, in git's order (or the walk's).
+
+    Raises:
+        OSError: git started listing the work tree and then failed; a partial listing is
+            never passed off as the whole project.
+    """
+    inside = _run_git(["rev-parse", "--is-inside-work-tree"], project_dir)
+    if inside is not None and inside.returncode == 0 and not _is_ignored_by_its_repository(project_dir):
+        candidates = _stream_git_listing(project_dir)
+    else:
+        _warn_if_inside_a_checkout(project_dir, inside.stderr if inside else b"git could not be started")
+        candidates = _walk(project_dir)
+    for path in candidates:
+        if _is_project_file(path, project_dir):
+            yield path
+
+
+def _stream_git_listing(project_dir: Path) -> Iterator[Path]:
+    """``git ls-files -z --cached --others --exclude-standard``, one path at a time."""
+    argv = ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
+    with subprocess.Popen(
+        argv, cwd=project_dir, env=_git_env(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    ) as proc:
+        pending = b""
+        stream = proc.stdout
+        while stream is not None and (chunk := stream.read(_LISTING_CHUNK)):
+            *names, pending = (pending + chunk).split(b"\0")
+            yield from (project_dir / os.fsdecode(name) for name in names if name)
+        returncode = proc.wait()
+    # -z ends every name with a NUL, so a complete listing leaves nothing pending.
+    if returncode != 0:
+        msg = f"git ls-files exited {returncode} while listing {project_dir}"
+        raise OSError(msg)
+
+
+def _walk(project_dir: Path) -> Iterator[Path]:
+    """Every file below ``project_dir``, never descending into a virtualenv, ``node_modules`` or ``.git``."""
+    for directory, subdirs, files in os.walk(project_dir):
+        subdirs[:] = [name for name in subdirs if not name.startswith(".venv") and name not in _EXCLUDED_DIRS]
+        yield from (Path(directory) / name for name in files)
+
+
+def _git_env() -> dict[str, str]:
+    """This process's environment without the inherited variables that change git's answer."""
+    return {key: value for key, value in os.environ.items() if key not in _GIT_INHERITED_VARS}
+
+
 def _run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[bytes] | None:
     """Run git in ``cwd`` without the inherited variables that change its answer; ``None`` if it cannot start."""
-    env = {key: value for key, value in os.environ.items() if key not in _GIT_INHERITED_VARS}
     try:
-        return subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, check=False)
+        return subprocess.run(["git", *args], cwd=cwd, env=_git_env(), capture_output=True, check=False)
     except OSError:
         return None
 
