@@ -71,6 +71,7 @@ def run_command(
     # to its default in all the others.
     settings = _configured_bmk_settings()
     windows = _configured_windows()
+    nuitka = _configured_section("nuitka")
 
     stages = resolve_python_pipeline(cwd, command_prefix)
     if stages is None:
@@ -96,6 +97,7 @@ def run_command(
         supply_chain=settings.supply_chain,
         venv_provisioning=provisioning,
         windows=windows,
+        nuitka=nuitka,
     )
     return run_pipeline(stages, ctx)
 
@@ -156,6 +158,19 @@ def _configured_windows() -> WindowsConfig:
     if not isinstance(obj, CLIContext):
         return WindowsConfig()
     return parse_windows_config(obj.config.get("windows", default={}))
+
+
+def _configured_section(name: str) -> object:
+    """A raw section of the configuration the running CLI loaded; empty outside the CLI.
+
+    Left unvalidated: the one stage that reads it validates it, so a bad section stops that stage
+    and no other command.
+    """
+    ctx = click.get_current_context(silent=True)
+    obj = ctx.find_root().obj if ctx is not None else None
+    if not isinstance(obj, CLIContext):
+        return {}
+    return obj.config.get(name, default={})
 
 
 def resolve_output_format(*, human: bool) -> ToolOutputFormat:

@@ -17,6 +17,7 @@ from .actions import HelperAction, PipAuditAction, PipelineAction, ToolAction, T
 from .context import resolve_audit_python
 from .helpers import _clean, _dependencies, _matrix
 from .model import Stage, StageContext
+from .nuitka.release import ReleaseBuildAction
 from .overrides import load_overlay, resolve_stages
 from .venv import (
     desired_python_minor,
@@ -235,7 +236,13 @@ PIPELINES: dict[str, tuple[Stage, ...]] = {
     "commit": _COMMIT_PIPELINE,
     "bld": _BLD_PIPELINE,
     "push": _PUSH_PIPELINE,
-    "rel": (Stage("release", 10, ToolAction(tools.release_argv)),),
+    # build_exe builds a [tool.bmk.nuitka] project's executables before release pushes anything;
+    # it runs in-process because it needs bmk's [nuitka] and [windows] sections, and passes a
+    # project without the table untouched.
+    "rel": (
+        Stage("build_exe", 5, ReleaseBuildAction()),
+        Stage("release", 10, ToolAction(tools.release_argv)),
+    ),
     "run": (Stage("run", 10, ToolAction(tools.run_project_argv)),),
 }
 

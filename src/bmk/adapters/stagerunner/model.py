@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Protocol
 
 from bmk.domain.enums import VenvProvisioning
@@ -19,6 +20,10 @@ if TYPE_CHECKING:
     from .output import OutputSink
 
 
+#: An absent configuration section, as the loader returns one.
+_NO_SECTION: Mapping[str, object] = MappingProxyType({})
+
+
 @dataclass(frozen=True, slots=True)
 class StageContext:
     """Everything a stage action needs to run, resolved once per pipeline.
@@ -26,7 +31,9 @@ class StageContext:
     ``env`` is the fully-built environment mapping (project dir, venv pinning,
     output format) passed to any subprocess a stage spawns. ``venv_provisioning`` is what
     provisioning the project venv did before the pipeline started. ``windows`` is bmk's
-    ``[windows]`` section, read by the CLI dispatcher for the Windows test gate.
+    ``[windows]`` section, read by the CLI dispatcher for the Windows test gate and the Windows
+    executable build. ``nuitka`` is bmk's raw ``[nuitka]`` section, validated only by the release
+    stage that builds executables, so a bad section stops that stage and nothing else.
     """
 
     project_dir: Path
@@ -39,6 +46,7 @@ class StageContext:
     supply_chain: SupplyChainSettings = field(default_factory=SupplyChainSettings)
     venv_provisioning: VenvProvisioning = VenvProvisioning.NOT_ATTEMPTED
     windows: WindowsConfig = field(default_factory=WindowsConfig)
+    nuitka: object = field(default_factory=lambda: _NO_SECTION)
 
 
 class StageAction(Protocol):

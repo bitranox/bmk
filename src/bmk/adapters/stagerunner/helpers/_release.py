@@ -5,7 +5,10 @@ Purpose
 Self-contained release orchestrator for the stagerunner pipeline. Reads the
 project version from ``pyproject.toml``, validates the working tree, creates
 an annotated git tag, pushes to the remote, and optionally creates a GitHub
-release via the ``gh`` CLI.
+release via the ``gh`` CLI. For a project with a ``[tool.bmk.nuitka]`` table it
+also attaches the executables the release's build stage staged: they are checked
+against this commit before anything is pushed, and uploaded once the GitHub
+release exists.
 
 Contents
 --------
@@ -31,10 +34,13 @@ from typing import TYPE_CHECKING, NamedTuple
 from bmk.adapters.stagerunner.helpers._plugin_manifest import PluginManifest, PluginManifestError
 from bmk.adapters.stagerunner.helpers._testall_record import untested_content
 from bmk.adapters.stagerunner.helpers._toml_config import load_pyproject_config
+from bmk.adapters.stagerunner.nuitka.staged import read_staged, release_notes
+from bmk.domain.errors import RefusalError
 from bmk.domain.version import version_problem
 
 if TYPE_CHECKING:
     from bmk.adapters.stagerunner.helpers._toml_config import PyprojectConfig
+    from bmk.adapters.stagerunner.nuitka.staged import StagedRelease
 
 __all__ = [
     "cmd_exists",
@@ -44,6 +50,7 @@ __all__ = [
     "gh_release_create",
     "gh_release_edit",
     "gh_release_exists",
+    "gh_release_upload",
     "git_branch",
     "git_create_annotated_tag",
     "git_push",
@@ -111,6 +118,11 @@ def gh_release_create(tag: str, title: str, body: str) -> None:
 def gh_release_edit(tag: str, title: str, body: str) -> None:
     """Edit an existing GitHub release."""
     run(["gh", "release", "edit", tag, "-t", title, "-n", body], check=False)
+
+
+def gh_release_upload(tag: str, files: list[Path]) -> int:
+    """Upload files to the release, replacing same-named assets; gh's exit code."""
+    return run(["gh", "release", "upload", tag, *(str(f) for f in files), "--clobber"], check=False).returncode
 
 
 def ensure_clean() -> None:
@@ -223,6 +235,52 @@ def shipped_skill_needs_a_bump(project_dir: Path) -> str | None:
     )
 
 
+def _release_assets(project_dir: Path, version: str) -> tuple[StagedRelease, list[Path]] | None:
+    """The content checks before anything is pushed, and the executables the release attaches.
+
+    Returns:
+        The staged executables and the files to upload, or None for a project that builds none.
+
+    Raises:
+        RefusalError: test-all has not passed on this content, the staged executables are not
+            this commit's, or the project attaches executables and gh is missing.
+    """
+    untested = untested_content(project_dir)
+    if untested is not None:
+        raise RefusalError(untested)
+    staged = read_staged(project_dir, version=version)
+    if staged is not None and not gh_available():
+        raise RefusalError(
+            "[tool.bmk.nuitka] attaches executables to the GitHub release, and gh is not on PATH; install gh"
+        )
+    return staged
+
+
+def _publish_github(tag: str, staged: tuple[StagedRelease, list[Path]] | None) -> int:
+    """Create or edit the GitHub release and attach the executables; 1 when the upload failed."""
+    if not gh_available():
+        print("[release] gh CLI not found; skipping GitHub release creation")
+        return 0
+    notes = release_notes(tag, staged[0] if staged is not None else None)
+    if gh_release_exists(tag):
+        gh_release_edit(tag, tag, notes)
+    else:
+        print(f"[release] Creating GitHub release {tag}")
+        gh_release_create(tag, tag, notes)
+    if staged is None:
+        return 0
+    print(f"[release] Uploading {len(staged[1])} files to {tag}")
+    uploaded = gh_release_upload(tag, staged[1])
+    if uploaded != 0:
+        print(
+            f"[release] uploading the executables to {tag} failed (gh exit {uploaded}); the tag is "
+            "pushed, and make release again uploads them (from the build cache)",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
 def release(*, project_dir: Path, remote: str | None = None) -> int:
     """Create a versioned release with git tag and GitHub release.
 
@@ -255,9 +313,10 @@ def release(*, project_dir: Path, remote: str | None = None) -> int:
 
     ensure_clean()
 
-    untested = untested_content(project_dir)
-    if untested is not None:
-        print(f"[release] {untested}", file=sys.stderr)
+    try:
+        staged = _release_assets(project_dir, version)
+    except RefusalError as exc:
+        print(f"[release] {exc}", file=sys.stderr)
         return 1
 
     # Push branch
@@ -283,16 +342,8 @@ def release(*, project_dir: Path, remote: str | None = None) -> int:
     print(f"[release] Pushing tag {tag}")
     git_push(remote, tag)
 
-    # Create or edit GitHub release
-    if gh_available():
-        if gh_release_exists(tag):
-            gh_release_edit(tag, tag, f"Release {tag}")
-        else:
-            print(f"[release] Creating GitHub release {tag}")
-            gh_release_create(tag, tag, f"Release {tag}")
-    else:
-        print("[release] gh CLI not found; skipping GitHub release creation")
-
+    if _publish_github(tag, staged) != 0:
+        return 1
     print(f"[release] Done: {tag} tagged and pushed.")
     return 0
 

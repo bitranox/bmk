@@ -56,7 +56,8 @@ def test_push_build_stage_does_not_clean() -> None:
 
 
 def test_rel_and_run_pipelines() -> None:
-    assert [(s.name, s.order) for s in PIPELINES["rel"]] == [("release", 10)]
+    # build_exe builds a [tool.bmk.nuitka] project's executables before release pushes anything.
+    assert [(s.name, s.order) for s in PIPELINES["rel"]] == [("build_exe", 5), ("release", 10)]
     assert [(s.name, s.order) for s in PIPELINES["run"]] == [("run", 10)]
 
 

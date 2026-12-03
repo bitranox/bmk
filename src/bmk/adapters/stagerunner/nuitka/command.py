@@ -16,6 +16,7 @@ turns into its exit code (a precondition: 2, as test-windows; a bad argument or 
 Contents:
     * :class:`BuildExeOptions` - what the command line asked for.
     * :class:`Machine` - what this machine offers; :meth:`Machine.detect` reads it.
+    * :class:`DiscardSink` - keeps no build output, for a caller that reports failures from the run.
     * :class:`TargetRequest`, :class:`BuildOutcome` - what one build run is asked for, and what it made.
     * :func:`build_targets` - plan and build: the core shared with a release's build stage.
     * :func:`build_exe` - run the command.
@@ -56,6 +57,7 @@ if TYPE_CHECKING:
 __all__ = [
     "BuildExeOptions",
     "BuildOutcome",
+    "DiscardSink",
     "Machine",
     "TargetRequest",
     "build_exe",
@@ -105,8 +107,8 @@ class Machine(NamedTuple):
         return cls(docker=shutil.which("docker") is not None, uv_binary=Path(uv).resolve() if uv else None, owner=owner)
 
 
-class _Discard:
-    """A sink that keeps nothing: the JSON manifest carries each failure's log tail instead."""
+class DiscardSink:
+    """A sink that keeps nothing: the caller reports each failure with the log tail the run keeps."""
 
     def write(self, text: str) -> None:
         del text
@@ -233,7 +235,7 @@ def build_exe(
     request = TargetRequest(
         requested=options.requested, entry=options.entry, out_dir=options.out_dir or project_dir / _DEFAULT_OUT
     )
-    sink: OutputSink = PassthroughSink(sys.stderr) if options.human else _Discard()
+    sink: OutputSink = PassthroughSink(sys.stderr) if options.human else DiscardSink()
     outcome = build_targets(
         project_dir,
         request,

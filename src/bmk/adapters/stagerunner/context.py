@@ -158,6 +158,7 @@ def build_context(
     supply_chain: SupplyChainSettings | None = None,
     venv_provisioning: VenvProvisioning = VenvProvisioning.NOT_ATTEMPTED,
     windows: WindowsConfig | None = None,
+    nuitka: object = None,
 ) -> StageContext:
     """Assemble the StageContext (including the child-process environment)."""
     env = os.environ.copy()
@@ -183,4 +184,5 @@ def build_context(
         supply_chain=supply_chain if supply_chain is not None else SupplyChainSettings(),
         venv_provisioning=venv_provisioning,
         windows=windows if windows is not None else WindowsConfig(),
+        nuitka=nuitka if nuitka is not None else {},
     )
