@@ -72,7 +72,8 @@ The Windows build reuses the `[windows]` section (host, user, key, share) of the
 
 A build of a dirty tree carries `+dirty` in the version part (`mytool-1.2.3+dirty-...`) and is
 never cached, so it cannot be mistaken for a release file. The release notes gain one line per
-asset, e.g. "linux-x86_64, built on Debian 13 (trixie), needs glibc 2.41 or newer".
+asset, e.g. "`mytool-1.2.3-linux-x86_64-glibc2.41`: Linux x86_64, needs glibc 2.41 or newer
+(built on python:3.15-slim-trixie)".
 
 ## Builds
 
@@ -83,14 +84,18 @@ the entry, run `nuitka --mode=onefile`, read the glibc with `os.confstr("CS_GNU_
 run `<exe> --version` there as the smoke test, and copy the executable out. Nothing is written into
 the project tree.
 
-**Windows:** over the test gate's transport (agent copied by scp, run with `-File`, password and
-request on stdin, bounded by the timeout): map the share, make a local venv, run
-`nuitka --mode=onefile --msvc=latest`, smoke-test `--version`, scp the exe back, purge the run dir
-in a `finally`. The agent is authored through pwshpy.
+**Windows:** the `build` mode of the test gate's agent (`agent.ps1`, the same transport: copied
+over ssh, run with `-File`, password and request on stdin, bounded by `nuitka.timeout_seconds`).
+The source is staged below the git common dir, which the host reaches through the share: map the
+share, make a local venv, run `nuitka --mode=onefile --msvc=latest`, smoke-test `--version`, copy
+the exe back into the staged run directory on the share, purge the local run dir in a `finally`.
 
-**Cache:** outputs and a manifest (target, glibc, sha256, size) under
-`<git common dir>/bmk/nuitka/<tree hash>/`, the newest 4 trees kept, so `make release` on the same
-content reuses what an earlier `build-exe` made.
+**Cache:** a clean tree's builds under `<git common dir>/bmk/nuitka/cache/<tree>-<settings>/`,
+one directory per target holding the binary and its `facts.json` (written last; a hit is
+re-measured against it). The key covers the tree hash and every setting that shapes a binary
+(build Python, Nuitka specifier, base images, entry point, extra Nuitka arguments). The 4 entries
+used last are kept, so a release that stopped after its builds, run again on the same commit,
+copies them instead of compiling.
 
 ## Commands
 
@@ -101,13 +106,18 @@ content reuses what an earlier `build-exe` made.
   JSON envelope.
 * `bmk build-exe --list-targets`: the grammar, the bases the current config resolves, and which
   targets have a build path on this machine.
-* `make release` on a project with the table: after the test-all check and BEFORE any push or tag,
-  require `gh`, build or reuse every target; any failure refuses the release with nothing pushed.
-  After `gh release create`, `gh release upload` each asset plus `SHA256SUMS` and write the notes.
-  `ship` inherits this through release.
+* `make release` on a project with the table: its first stage, `build_exe` (in-process, since it
+  needs bmk's `[nuitka]` and `[windows]` sections), requires `gh`, a clean tree (untracked files
+  count) and a test-all pass, then builds or reuses every target into
+  `<git common dir>/bmk/nuitka/release` with `SHA256SUMS` and `release.json`; any failure stops
+  the release with nothing pushed. The release stage checks the manifest belongs to this tree and
+  version before pushing, and after `gh release create` writes the notes and uploads the assets
+  plus `SHA256SUMS` with `gh release upload --clobber`. A failed upload fails the release; running
+  it again uploads from the cache. `ship` inherits this through release.
 
-Exit codes: 0 ok, 1 a build or smoke test failed, 2 refused (config, missing gh or docker, no
-build path).
+Exit codes of `bmk build-exe`: 0 every target built, 1 a target failed, 2 it cannot build here
+(no docker or uv, no Windows host, the share out of reach, outside git, no 3.15 classifier), 22
+or 78 a bad argument or configuration.
 
 Memory: only file paths are held; uploads stream from disk.
 
