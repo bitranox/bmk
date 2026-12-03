@@ -17,24 +17,16 @@ from __future__ import annotations
 
 import base64
 import binascii
-import contextlib
-import os
-import signal
-import subprocess
-import sys
-import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
-from .. import signals
+from ..bounded import run_bounded
 from .gate import RESULT_MARKER, AgentResult, RemoteOutcome
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from ..output import OutputSink
     from .gate import AgentRequest
     from .settings import WindowsSettings
@@ -66,80 +58,6 @@ def parse_result_line(line: str) -> AgentResult | None:
         return AgentResult.model_validate_json(payload)
     except (binascii.Error, ValueError, ValidationError):
         return None
-
-
-@dataclass(frozen=True, slots=True)
-class _Bounded:
-    """How a bounded child process ended."""
-
-    rc: int
-    timed_out: bool
-
-
-def _kill_tree(proc: subprocess.Popen[str]) -> None:
-    """Kill ``proc`` and everything it started: ssh and scp spawn children of their own."""
-    if proc.poll() is not None:
-        return
-    if sys.platform == "win32":
-        taskkill = Path(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32", "taskkill.exe")
-        subprocess.run(  # noqa: S603 - fixed argv, absolute program
-            [str(taskkill), "/T", "/F", "/PID", str(proc.pid)], capture_output=True, check=False
-        )
-        return
-    with contextlib.suppress(ProcessLookupError):
-        os.killpg(proc.pid, signal.SIGKILL)
-
-
-def _run_bounded(argv: list[str], *, stdin_text: str, timeout: float, on_line: Callable[[str], None]) -> _Bounded:
-    """Run ``argv``, feed it ``stdin_text``, hand every output line to ``on_line``, bound it by ``timeout``.
-
-    The child runs in its own session so the timeout can take its whole process tree down.
-    stdin is closed right after the text, so nothing on the far side waits for more input.
-    """
-    proc = subprocess.Popen(  # noqa: S603 - argv list, never shell=True
-        argv,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        start_new_session=True,
-    )
-    fired = threading.Event()
-
-    def expire() -> None:
-        fired.set()
-        _kill_tree(proc)
-
-    timer = threading.Timer(timeout, expire)
-    timer.daemon = True
-    signals.register(proc)
-    timer.start()
-    try:
-        _feed(proc, stdin_text)
-        if proc.stdout is not None:
-            for line in proc.stdout:
-                on_line(line.rstrip("\r\n"))
-        return _Bounded(rc=proc.wait(), timed_out=fired.is_set())
-    finally:
-        timer.cancel()
-        _kill_tree(proc)
-        proc.wait()
-        signals.unregister(proc)
-
-
-def _feed(proc: subprocess.Popen[str], text: str) -> None:
-    """Write ``text`` to the child's stdin and close it; a child that already left is not an error."""
-    if proc.stdin is None:
-        return
-    try:
-        proc.stdin.write(text)
-        proc.stdin.close()
-    except OSError:
-        # The child exited before reading (ssh refused the connection): its own output and exit
-        # code say why, which is what the caller reports.
-        pass
 
 
 @dataclass
@@ -183,7 +101,7 @@ class SshRemoteRunner:
         payload = base64.b64encode(request.model_dump_json().encode("utf-8")).decode("ascii")
         collector = _Collector(sink)
         command = f"powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {remote_name}"
-        ended = _run_bounded(
+        ended = run_bounded(
             [self.ssh, *_options(settings), _target(settings), command],
             stdin_text=f"{password}\n{payload}\n",
             timeout=settings.timeout_seconds,
@@ -201,7 +119,7 @@ class SshRemoteRunner:
     def _copy(self, settings: WindowsSettings, remote_name: str, sink: OutputSink) -> RemoteOutcome | None:
         """Copy the agent under its per-run name; an outcome when that failed, else None."""
         lines: list[str] = []
-        ended = _run_bounded(
+        ended = run_bounded(
             [self.scp, *_options(settings), str(self.agent_script), f"{_target(settings)}:{remote_name}"],
             stdin_text="",
             timeout=_COPY_TIMEOUT_SECONDS,
@@ -216,7 +134,7 @@ class SshRemoteRunner:
 
     def _remove(self, settings: WindowsSettings, remote_name: str) -> None:
         """Best-effort removal of the copied agent after a killed run, which could not delete itself."""
-        _run_bounded(
+        run_bounded(
             [self.ssh, *_options(settings), _target(settings), f"del /q {remote_name}"],
             stdin_text="",
             timeout=_CLEANUP_TIMEOUT_SECONDS,
