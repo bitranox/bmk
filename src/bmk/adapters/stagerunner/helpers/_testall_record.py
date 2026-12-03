@@ -30,6 +30,7 @@ from pathlib import Path
 
 __all__ = [
     "MAX_RECORDED",
+    "bmk_state_dir",
     "clean_tree",
     "has_pass",
     "head_tree",
@@ -80,12 +81,21 @@ def clean_tree(project_dir: Path) -> str | None:
     return head_tree(project_dir)
 
 
-def record_path(project_dir: Path) -> Path | None:
-    """Where passes are recorded: ``<git common dir>/bmk/test-all-passes``, or None outside git."""
+def bmk_state_dir(project_dir: Path) -> Path | None:
+    """``<git common dir>/bmk``, where bmk keeps state beside a repository, or None outside git.
+
+    Shared by every worktree of the repository and never part of a work tree or a commit.
+    """
     common = _git(project_dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if not common:
         return None
-    return Path(common) / "bmk" / _RECORD_NAME
+    return Path(common) / "bmk"
+
+
+def record_path(project_dir: Path) -> Path | None:
+    """Where passes are recorded: ``<git common dir>/bmk/test-all-passes``, or None outside git."""
+    state = bmk_state_dir(project_dir)
+    return None if state is None else state / _RECORD_NAME
 
 
 def _recorded(path: Path) -> list[str]:

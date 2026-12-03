@@ -1,0 +1,229 @@
+"""``bmk build-exe``: build the working tree into executables, or list the targets this machine has.
+
+The run is planned first (every refusal before anything builds), the share and the password are
+checked when a Windows target is planned, and the build happens in a work directory below the
+repository's git directory (``<git common dir>/bmk/nuitka``), which the Windows host reaches
+through the share. The assets land in the output directory (default ``dist/exe``); stdout gets
+the manifest: JSON by default, one line per file with ``--human``, where the build logs stream to
+stderr as well.
+
+Exit codes: 0 every target built, 1 a target failed, refusals end the command through
+:class:`~bmk.domain.errors.RefusalError` (exit 2 or the configuration code).
+
+Contents:
+    * :class:`BuildExeOptions` - what the command line asked for.
+    * :class:`Machine` - what this machine offers; :meth:`Machine.detect` reads it.
+    * :func:`build_exe` - run the command.
+    * :func:`describe_targets` - the ``--list-targets`` lines.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+import uuid
+from pathlib import Path
+from typing import TYPE_CHECKING, NamedTuple
+
+import orjson
+
+from bmk.domain.enums import ExeOS
+from bmk.domain.errors import RefusalError
+from bmk.domain.exe_target import ExeTarget
+
+from ..helpers._testall_record import bmk_state_dir, clean_tree
+from ..helpers._toml_config import load_pyproject_config
+from ..output import PassthroughSink
+from ..windows.gate import WindowsRefusedError, read_password, share_relative_path
+from ..windows.settings import parse_windows_config
+from .builders import DispatchingBuilder
+from .linux import image_for
+from .plan import BuildPaths, BuildPlan, plan_build
+from .run import RunReport, TargetBuilder, run_builds
+from .settings import NuitkaSettings, parse_nuitka_settings
+
+if TYPE_CHECKING:
+    from ..output import OutputSink, SupportsWrite
+    from ..windows.settings import WindowsSettings
+
+__all__ = ["BuildExeOptions", "Machine", "build_exe", "describe_targets"]
+
+_DEFAULT_OUT = Path("dist") / "exe"
+
+
+class BuildExeOptions(NamedTuple):
+    """What the command line asked for.
+
+    Attributes:
+        requested: ``--target`` names; empty builds the project table's list.
+        entry: ``--entry``; empty takes the table's, else the first console script.
+        out_dir: ``--out``; None means ``dist/exe`` in the project.
+        human: ``--human``: text lines and streamed build logs instead of the JSON manifest.
+    """
+
+    requested: tuple[str, ...] = ()
+    entry: str = ""
+    out_dir: Path | None = None
+    human: bool = False
+
+
+class Machine(NamedTuple):
+    """What this machine offers a build.
+
+    Attributes:
+        docker: docker is on PATH.
+        uv_binary: The uv binary to mount into Linux containers; None when there is none.
+        owner: ``uid:gid`` a Linux binary is handed back to; empty on Windows.
+        builder: Replaces the production builder (tests); None builds for real.
+    """
+
+    docker: bool
+    uv_binary: Path | None
+    owner: str = ""
+    builder: TargetBuilder | None = None
+
+    @classmethod
+    def detect(cls) -> Machine:
+        """Read docker, uv and the caller's ids from this machine."""
+        uv = shutil.which("uv")
+        owner = "" if sys.platform == "win32" else f"{os.getuid()}:{os.getgid()}"
+        return cls(docker=shutil.which("docker") is not None, uv_binary=Path(uv).resolve() if uv else None, owner=owner)
+
+
+class _Discard:
+    """A sink that keeps nothing: the JSON manifest carries each failure's log tail instead."""
+
+    def write(self, text: str) -> None:
+        del text
+
+    def getvalue(self) -> str:
+        return ""
+
+
+def build_exe(
+    project_dir: Path,
+    options: BuildExeOptions,
+    *,
+    sections: tuple[object, object],
+    out: SupportsWrite,
+    machine: Machine,
+) -> int:
+    """Build the planned targets and print the manifest.
+
+    Args:
+        project_dir: The project whose working tree is built.
+        options: What the command line asked for.
+        sections: bmk's raw ``[nuitka]`` and ``[windows]`` configuration sections.
+        out: Where the manifest goes (stdout).
+        machine: What this machine offers.
+
+    Returns:
+        0 when every target built, 1 when one failed.
+
+    Raises:
+        RefusalError: Anything refused before a build starts.
+    """
+    settings = parse_nuitka_settings(sections[0])
+    windows_config = parse_windows_config(sections[1])
+    config = load_pyproject_config(project_dir / "pyproject.toml")
+    paths = BuildPaths(
+        docker=machine.docker and machine.uv_binary is not None, windows=windows_config.settings is not None
+    )
+    plan = plan_build(
+        config,
+        requested=options.requested,
+        entry=options.entry,
+        dirty=clean_tree(project_dir) is None,
+        settings=settings,
+        paths=paths,
+    )
+    state = bmk_state_dir(project_dir)
+    if state is None:
+        raise RefusalError(f"build-exe builds a git repository's working tree; {project_dir} is not in one")
+    work_root = state / "nuitka"
+    password = _windows_password(plan, windows_config.settings, work_root)
+    run_id = uuid.uuid4().hex[:12]
+    sink: OutputSink = PassthroughSink(sys.stderr) if options.human else _Discard()
+    builder = machine.builder or DispatchingBuilder(
+        settings=settings,
+        run_id=run_id,
+        entry_point=plan.entry_point,
+        sink=sink,
+        nuitka_args=plan.nuitka_args,
+        uv_binary=machine.uv_binary,
+        owner=machine.owner,
+        windows=windows_config.settings,
+        password=password,
+    )
+    out_dir = options.out_dir or project_dir / _DEFAULT_OUT
+    report = run_builds(
+        plan, project_dir=project_dir, work_root=work_root, out_dir=out_dir, builder=builder, run_id=run_id
+    )
+    out.write(_render(plan, report, human=options.human))
+    return 1 if report.failed else 0
+
+
+def _windows_password(plan: BuildPlan, windows: WindowsSettings | None, work_root: Path) -> str:
+    """The share password when a Windows target is planned, after checking the host can reach the work root."""
+    if windows is None or not any(target.os is ExeOS.WINDOWS for target in plan.targets):
+        return ""
+    try:
+        share_relative_path(work_root, windows)
+        return read_password(windows.password_file)
+    except WindowsRefusedError as exc:
+        raise RefusalError(f"the Windows build cannot run: {exc}") from None
+
+
+def _render(plan: BuildPlan, report: RunReport, *, human: bool) -> str:
+    """The manifest: JSON, or one text line per asset and per failure."""
+    if human:
+        lines = [
+            f"built   {asset.target.name:<32} {asset.path}  ({asset.size} bytes, sha256 {asset.sha256})"
+            for asset in report.built
+        ]
+        for failure in report.failed:
+            lines.append(f"FAILED  {failure.target.name:<32} {failure.problem}")
+            lines.extend(f"        | {line}" for line in failure.tail)
+        return "".join(f"{line}\n" for line in lines)
+    document = {
+        "ok": not report.failed,
+        "entry": plan.entry,
+        "version": plan.version,
+        "dirty": plan.dirty,
+        "assets": [
+            {"target": a.target.name, "file": str(a.path), "glibc": a.glibc, "size": a.size, "sha256": a.sha256}
+            for a in report.built
+        ],
+        "failed": [{"target": f.target.name, "problem": f.problem, "tail": list(f.tail)} for f in report.failed],
+    }
+    return orjson.dumps(document, option=orjson.OPT_INDENT_2).decode("utf-8") + "\n"
+
+
+def describe_targets(sections: tuple[object, object], machine: Machine) -> str:
+    """The ``--list-targets`` text: every target form, what it builds on, and whether it can build here.
+
+    Args:
+        sections: bmk's raw ``[nuitka]`` and ``[windows]`` configuration sections.
+        machine: What this machine offers.
+
+    Returns:
+        One line per target form.
+
+    Raises:
+        ConfigurationError: The ``[nuitka]`` section is refused.
+    """
+    settings: NuitkaSettings = parse_nuitka_settings(sections[0])
+    windows = parse_windows_config(sections[1]).settings
+    linux_ready = "yes" if machine.docker and machine.uv_binary is not None else "no: needs docker and uv on PATH"
+    windows_ready = f"yes: host {windows.host}" if windows is not None else "no: needs bmk's [windows] section"
+    rows = [
+        ("windows-x86_64", "the [windows] host, MSVC", windows_ready),
+        ("linux-x86_64-manylinux", image_for(ExeTarget.parse("linux-x86_64-manylinux"), settings), linux_ready),
+        ("linux-x86_64-manylinux_2_<N>", "quay.io/pypa/manylinux_2_<N>_x86_64", linux_ready),
+        ("linux-x86_64-debian", image_for(ExeTarget.parse("linux-x86_64-debian"), settings), linux_ready),
+        ("linux-x86_64-debian-<codename>", f"python:{settings.python}-slim-<codename>", linux_ready),
+        ("<os>-aarch64[-<base>]", "-", "no: aarch64 builds are not available yet"),
+    ]
+    header = f"Executables are compiled on Python {settings.python} with nuitka{settings.nuitka}.\n"
+    return header + "".join(f"{name:<32} {base:<44} {ready}\n" for name, base, ready in rows)

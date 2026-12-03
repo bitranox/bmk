@@ -1,0 +1,230 @@
+"""``bmk build-exe``'s core: plan, build in the repository's state dir, print the manifest."""
+
+from __future__ import annotations
+
+import io
+import os
+import subprocess
+from typing import TYPE_CHECKING
+
+import orjson
+import pytest
+
+from bmk.adapters.stagerunner.nuitka.command import BuildExeOptions, Machine, build_exe, describe_targets
+from bmk.adapters.stagerunner.nuitka.result import BuildResult, measure
+from bmk.domain.enums import ExeOS
+from bmk.domain.errors import RefusalError
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from bmk.domain.exe_target import ExeTarget
+
+_PYPROJECT = """\
+[project]
+name = "mytool"
+version = "1.2.3"
+classifiers = ["Programming Language :: Python :: 3.15"]
+
+[project.scripts]
+mytool = "mytool.cli:main"
+"""
+
+
+def _git(repo: Path, *args: str) -> None:
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
+
+
+def _repo(root: Path) -> Path:
+    (root / "src" / "mytool").mkdir(parents=True)
+    (root / "src" / "mytool" / "cli.py").write_text("def main(): pass\n", encoding="utf-8")
+    (root / "pyproject.toml").write_text(_PYPROJECT, encoding="utf-8")
+    (root / ".gitignore").write_text("dist/\n", encoding="utf-8")
+    _git(root, "init", "-q")
+    _git(root, "add", "-A")
+    _git(root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "init")
+    return root
+
+
+class _FakeBuilder:
+    def __init__(self, *, failing: tuple[str, ...] = ()) -> None:
+        self.failing = failing
+        self.source_dirs: list[Path] = []
+
+    def __call__(self, target: ExeTarget, *, source_dir: Path, out_dir: Path, name: str) -> BuildResult:
+        self.source_dirs.append(source_dir)
+        if target.name in self.failing:
+            return BuildResult(ok=False, problem="compiler exploded", tail=("cc: error",))
+        out_dir.mkdir(parents=True, exist_ok=True)
+        windows = target.os is ExeOS.WINDOWS
+        binary = out_dir / (f"{name}.exe" if windows else name)
+        binary.write_bytes(target.name.encode())
+        size, sha256 = measure(binary)
+        return BuildResult(ok=True, path=binary, glibc="" if windows else "2.28", size=size, sha256=sha256)
+
+
+def _machine(project: Path, builder: _FakeBuilder) -> Machine:
+    return Machine(docker=True, uv_binary=project / "uv", builder=builder)
+
+
+_NO_WINDOWS: tuple[object, object] = ({}, {})
+
+
+def _run(project: Path, options: BuildExeOptions, builder: _FakeBuilder) -> tuple[int, str]:
+    out = io.StringIO()
+    code = build_exe(project, options, sections=_NO_WINDOWS, out=out, machine=_machine(project, builder))
+    return code, out.getvalue()
+
+
+@pytest.mark.os_agnostic
+def test_a_clean_tree_builds_into_dist_exe_and_prints_a_json_manifest(tmp_path: Path) -> None:
+    project = _repo(tmp_path / "proj")
+    builder = _FakeBuilder()
+
+    code, printed = _run(project, BuildExeOptions(requested=("linux-x86_64-manylinux",)), builder)
+
+    manifest = orjson.loads(printed)
+    asset = project / "dist" / "exe" / "mytool-1.2.3-linux-x86_64-glibc2.28"
+    assert code == 0
+    assert (manifest["ok"], manifest["dirty"], manifest["version"], manifest["entry"]) == (
+        True,
+        False,
+        "1.2.3",
+        "mytool",
+    )
+    assert manifest["assets"] == [
+        {
+            "target": "linux-x86_64-manylinux",
+            "file": str(asset),
+            "glibc": "2.28",
+            "size": measure(asset)[0],
+            "sha256": measure(asset)[1],
+        }
+    ]
+    git_dir = project / ".git" / "bmk" / "nuitka"
+    assert builder.source_dirs[0].parent.parent == git_dir
+    assert list(git_dir.iterdir()) == []
+
+
+@pytest.mark.os_agnostic
+def test_an_uncommitted_change_marks_the_assets_dirty(tmp_path: Path) -> None:
+    project = _repo(tmp_path / "proj")
+    (project / "src" / "mytool" / "cli.py").write_text("def main(): return 1\n", encoding="utf-8")
+
+    _, printed = _run(project, BuildExeOptions(requested=("linux-x86_64-manylinux",)), _FakeBuilder())
+
+    manifest = orjson.loads(printed)
+    assert manifest["dirty"] is True
+    assert manifest["assets"][0]["file"].endswith("mytool-1.2.3+dirty-linux-x86_64-glibc2.28")
+
+
+@pytest.mark.os_agnostic
+def test_a_failed_target_exits_1_and_is_listed_with_its_log_tail(tmp_path: Path) -> None:
+    project = _repo(tmp_path / "proj")
+
+    code, printed = _run(
+        project,
+        BuildExeOptions(requested=("linux-x86_64-manylinux",)),
+        _FakeBuilder(failing=("linux-x86_64-manylinux",)),
+    )
+
+    manifest = orjson.loads(printed)
+    assert code == 1
+    assert (manifest["ok"], manifest["assets"]) == (False, [])
+    assert manifest["failed"] == [
+        {"target": "linux-x86_64-manylinux", "problem": "compiler exploded", "tail": ["cc: error"]}
+    ]
+
+
+@pytest.mark.os_agnostic
+def test_human_output_is_one_line_per_asset_and_failure(tmp_path: Path) -> None:
+    project = _repo(tmp_path / "proj")
+    out_dir = tmp_path / "elsewhere"
+
+    code, printed = _run(
+        project,
+        BuildExeOptions(requested=("linux-x86_64-manylinux", "linux-x86_64-debian"), out_dir=out_dir, human=True),
+        _FakeBuilder(failing=("linux-x86_64-debian",)),
+    )
+
+    lines = printed.splitlines()
+    assert code == 1
+    assert len(lines) == 3
+    assert lines[0].startswith("built   linux-x86_64-manylinux")
+    assert str(out_dir / "mytool-1.2.3-linux-x86_64-glibc2.28") in lines[0]
+    assert lines[1].startswith("FAILED  linux-x86_64-debian")
+    assert lines[2] == "        | cc: error"
+
+
+@pytest.mark.os_agnostic
+def test_a_project_outside_git_is_refused(tmp_path: Path) -> None:
+    project = tmp_path / "plain"
+    project.mkdir()
+    (project / "pyproject.toml").write_text(_PYPROJECT, encoding="utf-8")
+
+    with pytest.raises(RefusalError, match="not in one"):
+        _run(project, BuildExeOptions(requested=("linux-x86_64-manylinux",)), _FakeBuilder())
+
+
+@pytest.mark.os_agnostic
+def test_a_windows_target_outside_the_share_is_refused_before_any_build(tmp_path: Path) -> None:
+    project = _repo(tmp_path / "proj")
+    builder = _FakeBuilder()
+    (tmp_path / "pw").write_text("secret\n", encoding="utf-8")
+    windows = {
+        "host": "winbox",
+        "user": "builder",
+        "ssh_key": str(tmp_path / "key"),
+        "share_unc": "\\\\files\\projects",
+        "local_share_root": str(tmp_path / "share"),
+        "password_file": str(tmp_path / "pw"),
+    }
+
+    with pytest.raises(RefusalError, match=r"Windows build cannot run: .* is not below windows.local_share_root"):
+        build_exe(
+            project,
+            BuildExeOptions(requested=("linux-x86_64-manylinux", "windows-x86_64")),
+            sections=({}, windows),
+            out=io.StringIO(),
+            machine=_machine(project, builder),
+        )
+
+    assert builder.source_dirs == []
+
+
+@pytest.mark.os_agnostic
+def test_the_target_list_says_what_builds_here(tmp_path: Path) -> None:
+    text = describe_targets(({}, {}), Machine(docker=True, uv_binary=tmp_path / "uv"))
+
+    rows = {line.split()[0]: line for line in text.splitlines()[1:]}
+    assert "quay.io/pypa/manylinux_2_28_x86_64" in rows["linux-x86_64-manylinux"]
+    assert rows["linux-x86_64-manylinux"].endswith(" yes")
+    assert "python:3.15-slim-trixie" in rows["linux-x86_64-debian"]
+    assert rows["windows-x86_64"].endswith("no: needs bmk's [windows] section")
+    assert rows["<os>-aarch64[-<base>]"].endswith("not available yet")
+
+
+@pytest.mark.os_agnostic
+def test_a_machine_without_uv_refuses_linux_targets_before_building(tmp_path: Path) -> None:
+    project = _repo(tmp_path / "proj")
+    builder = _FakeBuilder()
+
+    with pytest.raises(RefusalError, match="no build path on this machine for: linux-x86_64-manylinux"):
+        build_exe(
+            project,
+            BuildExeOptions(requested=("linux-x86_64-manylinux",)),
+            sections=_NO_WINDOWS,
+            out=io.StringIO(),
+            machine=Machine(docker=True, uv_binary=None, builder=builder),
+        )
+
+    assert builder.source_dirs == []
+
+
+@pytest.mark.os_agnostic
+def test_the_target_list_says_linux_needs_uv(tmp_path: Path) -> None:
+    text = describe_targets(_NO_WINDOWS, Machine(docker=True, uv_binary=None))
+
+    rows = {line.split()[0]: line for line in text.splitlines()[1:]}
+    assert rows["linux-x86_64-debian"].endswith("no: needs docker and uv on PATH")
