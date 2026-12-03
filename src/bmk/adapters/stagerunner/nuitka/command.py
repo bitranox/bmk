@@ -3,9 +3,10 @@
 The run is planned first (every refusal before anything builds), the share and the password are
 checked when a Windows target is planned, and the build happens in a work directory below the
 repository's git directory (``<git common dir>/bmk/nuitka``), which the Windows host reaches
-through the share. The assets land in the output directory (default ``dist/exe``); stdout gets
-the manifest: JSON by default, one line per file with ``--human``, where the build logs stream to
-stderr as well.
+through the share. A clean tree's builds are cached there too (:mod:`.cache`), so building the
+same commit again copies them instead of compiling. The assets land in the output directory
+(default ``dist/exe``); stdout gets the manifest: JSON by default, one line per file with
+``--human``, where the build logs stream to stderr as well.
 
 :func:`build_exe` returns 0 when every target built and 1 when one failed; anything refused
 before a build starts is raised as a :class:`~bmk.domain.errors.RefusalError`, whose kind the CLI
@@ -40,6 +41,7 @@ from ..output import PassthroughSink
 from ..windows.gate import WindowsRefusedError, read_password, share_relative_path
 from ..windows.settings import parse_windows_config
 from .builders import DispatchingBuilder
+from .cache import CachedBuilder, cache_key, prune_cache
 from .linux import image_for
 from .plan import BuildPaths, BuildPlan, plan_build
 from .run import RunReport, TargetBuilder, run_builds
@@ -129,6 +131,7 @@ def build_exe(
     settings = parse_nuitka_settings(sections[0])
     windows_config = parse_windows_config(sections[1])
     config = load_pyproject_config(project_dir / "pyproject.toml")
+    tree = clean_tree(project_dir)
     paths = BuildPaths(
         docker=machine.docker and machine.uv_binary is not None, windows=windows_config.settings is not None
     )
@@ -136,7 +139,7 @@ def build_exe(
         config,
         requested=options.requested,
         entry=options.entry,
-        dirty=clean_tree(project_dir) is None,
+        dirty=tree is None,
         settings=settings,
         paths=paths,
     )
@@ -158,10 +161,16 @@ def build_exe(
         windows=windows_config.settings,
         password=password,
     )
+    cache_root = work_root / "cache"
+    if tree is not None:
+        key = cache_key(tree, settings=settings, entry_point=plan.entry_point, nuitka_args=plan.nuitka_args)
+        builder = CachedBuilder(builder, entry_dir=cache_root / key)
     out_dir = options.out_dir or project_dir / _DEFAULT_OUT
     report = run_builds(
         plan, project_dir=project_dir, work_root=work_root, out_dir=out_dir, builder=builder, run_id=run_id
     )
+    if tree is not None:
+        prune_cache(cache_root)
     out.write(_render(plan, report, human=options.human))
     return 1 if report.failed else 0
 

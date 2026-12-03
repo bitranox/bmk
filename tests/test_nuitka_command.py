@@ -104,7 +104,7 @@ def test_a_clean_tree_builds_into_dist_exe_and_prints_a_json_manifest(tmp_path: 
     ]
     git_dir = project / ".git" / "bmk" / "nuitka"
     assert builder.source_dirs[0].parent.parent == git_dir
-    assert list(git_dir.iterdir()) == []
+    assert [p.name for p in git_dir.iterdir()] == ["cache"]
 
 
 @pytest.mark.os_agnostic
@@ -228,3 +228,49 @@ def test_the_target_list_says_linux_needs_uv(tmp_path: Path) -> None:
 
     rows = {line.split()[0]: line for line in text.splitlines()[1:]}
     assert rows["linux-x86_64-debian"].endswith("no: needs docker and uv on PATH")
+
+
+@pytest.mark.os_agnostic
+def test_building_the_same_commit_again_compiles_nothing(tmp_path: Path) -> None:
+    project = _repo(tmp_path / "proj")
+    builder = _FakeBuilder()
+    options = BuildExeOptions(requested=("linux-x86_64-manylinux",))
+
+    first = orjson.loads(_run(project, options, builder)[1])
+    (project / "dist").rename(tmp_path / "first-dist")
+    code, printed = _run(project, options, builder)
+
+    assert code == 0
+    assert len(builder.source_dirs) == 1
+    assert orjson.loads(printed)["assets"] == first["assets"]
+    assert (project / "dist" / "exe" / "mytool-1.2.3-linux-x86_64-glibc2.28").read_bytes() == b"linux-x86_64-manylinux"
+
+
+@pytest.mark.os_agnostic
+def test_a_dirty_tree_is_compiled_every_time_and_never_cached(tmp_path: Path) -> None:
+    project = _repo(tmp_path / "proj")
+    (project / "src" / "mytool" / "cli.py").write_text("def main(): return 1\n", encoding="utf-8")
+    builder = _FakeBuilder()
+    options = BuildExeOptions(requested=("linux-x86_64-manylinux",))
+
+    _run(project, options, builder)
+    _run(project, options, builder)
+
+    assert len(builder.source_dirs) == 2
+    assert not (project / ".git" / "bmk" / "nuitka" / "cache").exists()
+
+
+@pytest.mark.os_agnostic
+def test_a_clean_build_prunes_the_cache_to_the_entries_used_last(tmp_path: Path) -> None:
+    project = _repo(tmp_path / "proj")
+    cache = project / ".git" / "bmk" / "nuitka" / "cache"
+    for age, name in enumerate(["e0", "e1", "e2", "e3", "e4"]):
+        (cache / name).mkdir(parents=True)
+        os.utime(cache / name, (1_000_000 + age, 1_000_000 + age))
+
+    _run(project, BuildExeOptions(requested=("linux-x86_64-manylinux",)), _FakeBuilder())
+
+    kept = {p.name for p in cache.iterdir()}
+    assert len(kept) == 4
+    assert {"e2", "e3", "e4"} <= kept
+    assert kept.isdisjoint({"e0", "e1"})
