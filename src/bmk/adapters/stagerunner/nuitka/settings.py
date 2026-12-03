@@ -125,6 +125,16 @@ class NuitkaSettings(BaseModel):
     debian_newest: Annotated[str, Field(pattern=r"^[a-z]+$")] = "trixie"
     timeout_seconds: Annotated[int, Field(ge=1, le=_MAX_TIMEOUT_SECONDS)] = 3600
 
+    @field_validator("python", mode="before")
+    @classmethod
+    def _quoted(cls, value: object) -> object:
+        # An unquoted TOML value or `--set nuitka.python=3.15` arrives as a number, and a number
+        # cannot be read back: 3.10 is the float 3.1. Refuse it with the remedy, never convert.
+        if isinstance(value, (int, float)):
+            msg = f'{value!r} is a number; quote it, e.g. "3.15" (an unquoted 3.10 reads as 3.1)'
+            raise ValueError(msg)
+        return value
+
     @field_validator("nuitka", mode="after")
     @classmethod
     def _specifier(cls, value: str) -> str:

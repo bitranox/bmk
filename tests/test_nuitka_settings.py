@@ -155,6 +155,14 @@ def test_a_bad_bmk_section_is_refused_naming_the_key(section: dict[str, Any], ke
 
 
 @pytest.mark.os_agnostic
+@pytest.mark.parametrize("value", [3.15, 3.1, 315], ids=["float", "float-lost-zero", "int"])
+def test_an_unquoted_build_python_is_refused_with_the_quoting_remedy(value: object) -> None:
+    """--set nuitka.python=3.15 and an unquoted TOML value arrive as numbers; 3.10 would arrive as 3.1."""
+    with pytest.raises(ConfigurationError, match=r'nuitka\.python: .*quote it, e\.g\. "3\.15"'):
+        parse_nuitka_settings({"python": value})
+
+
+@pytest.mark.os_agnostic
 def test_the_build_python_must_be_a_declared_classifier() -> None:
     require_build_python(("3.10", "3.14", "3.15"), python="3.15")
 
