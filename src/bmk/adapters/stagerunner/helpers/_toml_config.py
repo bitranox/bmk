@@ -133,6 +133,16 @@ def _coerce_str_tuple_dict(v: Any) -> dict[str, tuple[str, ...]]:
     return result
 
 
+def _coerce_str_dict(v: Any) -> dict[str, str]:
+    """A TOML table of strings ([project.scripts]): an entry whose value is not a string is
+    dropped rather than raising, and declaration order is kept, since the first console script
+    is the default executable entry.
+    """
+    if not isinstance(v, dict):
+        return {}
+    return {str(key): value for key, value in cast("dict[str, Any]", v).items() if isinstance(value, str)}
+
+
 # ---------------------------------------------------------------------------
 # Tool Configuration Models
 # ---------------------------------------------------------------------------
@@ -612,6 +622,10 @@ class ToolConfig(BaseModel):
     uv: Annotated[UvConfig, BeforeValidator(coerce_table)] = Field(default_factory=UvConfig)
     git: Annotated[GitConfig, BeforeValidator(coerce_table)] = Field(default_factory=GitConfig)
     scripts: Annotated[ScriptsConfig, BeforeValidator(coerce_table)] = Field(default_factory=ScriptsConfig)
+    # [tool.bmk] stays a raw table here: only the commands that build executables read its
+    # `nuitka` sub-table (adapters/stagerunner/nuitka/settings.py), so a malformed one refuses
+    # those commands and never `make test`. The pipelines overlay reads its own sub-table.
+    bmk: Annotated[dict[str, Any], BeforeValidator(coerce_table)] = Field(default_factory=lambda: {})
 
 
 # ---------------------------------------------------------------------------
@@ -640,6 +654,8 @@ class ProjectSection(BaseModel):
     # - it is a floor (`>=3.10`) with no upper bound, so it never names the newest supported
     # version. See `venv.desired_python_minor`.
     classifiers: Annotated[tuple[str, ...], BeforeValidator(coerce_str_tuple)] = ()
+    # The console scripts, in declaration order: an executable built by `bmk build-exe` runs one.
+    scripts: Annotated[dict[str, str], BeforeValidator(_coerce_str_dict)] = Field(default_factory=lambda: {})
     # The floor, read where a dependency must still install on the OLDEST Python the project
     # supports: the dependency updater must not raise a floor past it.
     requires_python: Annotated[str, BeforeValidator(_coerce_str)] = Field(

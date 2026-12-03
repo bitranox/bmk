@@ -116,3 +116,28 @@ def test_default_remote_is_a_stripped_string_or_unset(value: object, expected: s
     config = PyprojectConfig.from_dict({"tool": {"git": {"default-remote": value}}})
 
     assert config.tool.git.default_remote == expected
+
+
+@pytest.mark.os_agnostic
+def test_console_scripts_are_read_in_declaration_order() -> None:
+    config = PyprojectConfig.from_dict({"project": {"scripts": {"b-tool": "pkg.b:main", "a-tool": "pkg.a:main"}}})
+
+    assert list(config.project.scripts.items()) == [("b-tool", "pkg.b:main"), ("a-tool", "pkg.a:main")]
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("scripts", [None, "pkg.cli:main", ["pkg.cli:main"], {"tool": 3}])
+def test_misshapen_console_scripts_read_as_none_declared(scripts: object) -> None:
+    data: dict[str, object] = {} if scripts is None else {"project": {"scripts": scripts}}
+
+    assert dict(PyprojectConfig.from_dict(data).project.scripts) == {}
+
+
+@pytest.mark.os_agnostic
+def test_the_tool_bmk_table_is_kept_raw_for_the_commands_that_read_it() -> None:
+    """A malformed [tool.bmk.nuitka] must refuse only build-exe and release, never every command."""
+    nuitka = {"targets": ["not-a-target"], "unknown": 1}
+    config = PyprojectConfig.from_dict({"tool": {"bmk": {"nuitka": nuitka, "pipelines": {}}}})
+
+    assert config.tool.bmk["nuitka"] == nuitka
+    assert PyprojectConfig.from_dict({}).tool.bmk == {}

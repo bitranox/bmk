@@ -115,6 +115,25 @@ cooldown = "7 days"
 # timeout_seconds = 3600                   # whole remote run; the ssh session is killed after
 
 # ==============================================================================
+# [nuitka] - standalone executables (`bmk build-exe`, attached by `make release`)
+# ==============================================================================
+#
+# A project that lists targets under [tool.bmk.nuitka] in its pyproject.toml gets onefile
+# executables compiled with Nuitka: Linux targets in a docker container (manylinux for the
+# oldest glibc, the newest Debian stable for its glibc), Windows on the host of [windows]
+# above with MSVC. `make release` builds every listed target before it pushes anything and
+# uploads them to the GitHub release; `bmk build-exe --target <name>` builds one on request.
+# Every key below has the default shown; set one only to change it. An unknown key is refused.
+#
+# [nuitka]
+# python = "3.15"                          # the one Python minor executables are compiled on;
+#                                          # the project must declare its classifier
+# nuitka = ">=4.4.1"                       # the Nuitka requirement installed per build
+# manylinux_image = "quay.io/pypa/manylinux_2_28_x86_64"   # behind the `manylinux` base
+# debian_newest = "trixie"                 # the Debian codename behind the `debian` base
+# timeout_seconds = 3600                   # one target's build plus smoke test
+
+# ==============================================================================
 # What bmk reads from YOUR pyproject.toml
 # ==============================================================================
 #
