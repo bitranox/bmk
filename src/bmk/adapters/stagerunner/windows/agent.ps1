@@ -242,7 +242,9 @@ function Invoke-Build {
         return @{ stage = 'sync'; rc = $rc; detail = "installing the project into the build venv failed" }
     }
     $python = Join-Path $venv 'Scripts\python.exe'
-    $rc = Invoke-Streamed -FilePath 'uv' -ArgumentList @('pip', 'install', '--python', $python, $Request.nuitka_requirement, 'zstandard', 'ordered-set')
+    # bmk picks the Nuitka version, not the project, so the project's uv cooldown (exclude-newer)
+    # must not veto it; zstandard and ordered-set still resolve inside the project's window.
+    $rc = Invoke-Streamed -FilePath 'uv' -ArgumentList @('pip', 'install', '--python', $python, '--exclude-newer-package', 'nuitka=false', $Request.nuitka_requirement, 'zstandard', 'ordered-set')
     if ($rc -ne 0) {
         return @{ stage = 'sync'; rc = $rc; detail = "installing $($Request.nuitka_requirement) failed" }
     }

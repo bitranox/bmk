@@ -20,6 +20,7 @@ from bmk.adapters.stagerunner.nuitka.linux import (
 )
 from bmk.adapters.stagerunner.nuitka.settings import NuitkaSettings
 from bmk.adapters.stagerunner.output import CapturingSink
+from bmk.adapters.stagerunner.windows.ssh_runner import AGENT_SCRIPT
 from bmk.domain.exe_target import ExeTarget
 
 if TYPE_CHECKING:
@@ -124,6 +125,21 @@ def test_the_owner_is_passed_only_when_set(tmp_path: Path) -> None:
 def test_the_build_script_ships_with_the_package() -> None:
     assert BUILD_SCRIPT.is_file()
     assert "BMK_NUITKA_RESULT glibc=" in BUILD_SCRIPT.read_text(encoding="utf-8")
+
+
+@pytest.mark.os_agnostic
+def test_both_build_scripts_install_nuitka_outside_the_project_cooldown() -> None:
+    """bmk picks the Nuitka floor, so a project's uv exclude-newer window must not veto it.
+
+    The real builds prove it (test_nuitka_linux_docker, test_nuitka_windows_host: their project
+    carries a cutoff older than the floor), but they run only under make testintegration; this
+    keeps make test from losing the flag in either script.
+    """
+    linux = BUILD_SCRIPT.read_text(encoding="utf-8")
+    windows = AGENT_SCRIPT.read_text(encoding="utf-8")
+
+    assert "--exclude-newer-package nuitka=false" in linux
+    assert "'--exclude-newer-package', 'nuitka=false'" in windows
 
 
 @pytest.mark.os_agnostic

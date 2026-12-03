@@ -6,6 +6,14 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Fixed
+
+- `build-exe` and `release` no longer fail with "installing nuitka>=4.4.1 failed" (`No solution
+  found`) in a project whose `[tool.uv]` sets a cooldown (`exclude-newer`) that ends before the
+  Nuitka floor bmk installs: the build installs Nuitka with `--exclude-newer-package
+  nuitka=false`, on Linux and Windows. bmk chooses that version, not the project; zstandard and
+  ordered-set still resolve inside the project's window.
+
 ## [3.37.0] - 2026-12-03
 
 ### Added

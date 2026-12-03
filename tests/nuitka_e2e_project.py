@@ -13,6 +13,10 @@ NAME = "hello-exe"
 ENTRY_POINT = "hello_exe.cli:main"
 GREETING = "hello from a compiled binary"
 
+# Before nuitka 4.4.1 (published 2026-12-01), bmk's default floor; hatchling, which builds this
+# project, has releases long before it.
+_COOLDOWN_CUTOFF = "2026-11-01T00:00:00Z"
+
 _PYPROJECT = f"""\
 [build-system]
 requires = ["hatchling"]
@@ -25,6 +29,12 @@ requires-python = ">=3.10"
 
 [project.scripts]
 {NAME} = "{ENTRY_POINT}"
+
+# A uv cooldown that ends before bmk's Nuitka floor was published: the build must install
+# Nuitka anyway, because bmk picks that version, not the project. An absolute date, so the
+# fixture keeps testing this after the floor ages past any rolling window.
+[tool.uv]
+exclude-newer = "{_COOLDOWN_CUTOFF}"
 """
 
 _CLI = f"""\

@@ -42,7 +42,10 @@ else
     "$uv" venv -q --python "$python" /tmp/venv
     "$uv" pip install -q --python /tmp/venv/bin/python /tmp/src
 fi
-"$uv" pip install -q --python /tmp/venv/bin/python "$nuitka_requirement" zstandard ordered-set
+# bmk picks the Nuitka version, not the project, so the project's uv cooldown (exclude-newer)
+# must not veto it; zstandard and ordered-set still resolve inside the project's window.
+"$uv" pip install -q --python /tmp/venv/bin/python --exclude-newer-package nuitka=false \
+    "$nuitka_requirement" zstandard ordered-set
 
 module=${entry%%:*}
 func=${entry#*:}
