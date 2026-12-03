@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [3.35.2] - 2026-12-03
+
 ### Fixed
 
 - **The Windows gate works when bmk runs on Python 3.10, 3.11 or 3.12.** It read its share password
