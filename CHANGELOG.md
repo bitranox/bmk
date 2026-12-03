@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [3.35.1] - 2026-12-03
+
 ### Fixed
 
 - **`make push` no longer stops when a dependency has a new release.** Its first stage ran only
