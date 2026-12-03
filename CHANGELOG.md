@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [3.37.0] - 2026-12-03
+
 ### Added
 
 - **Standalone executables on the GitHub release.** A project that lists targets under
