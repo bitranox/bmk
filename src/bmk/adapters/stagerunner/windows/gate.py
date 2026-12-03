@@ -272,12 +272,15 @@ def read_password(path: Path) -> str:
 
     Read as ``utf-8-sig`` with ``newline=""`` so an editor's BOM is not part of the secret and a
     carriage return inside it is not rewritten. The password is never echoed in any message.
+    Opened through ``Path.open`` because ``Path.read_text`` takes ``newline`` only from Python
+    3.13, and bmk supports 3.10.
 
     Raises:
         _GateRefusedError: The file cannot be read, is empty, or holds more than one line.
     """
     try:
-        text = path.read_text(encoding="utf-8-sig", newline="")
+        with path.open(encoding="utf-8-sig", newline="") as handle:
+            text = handle.read()
     except (OSError, UnicodeDecodeError) as exc:
         msg = f"cannot read windows.password_file {path}: {type(exc).__name__}"
         raise _GateRefusedError(msg) from None

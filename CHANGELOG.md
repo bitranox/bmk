@@ -6,6 +6,14 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The Windows gate works when bmk runs on Python 3.10, 3.11 or 3.12.** It read its share password
+  file with `Path.read_text(newline="")`, a parameter Python accepts only from 3.13, so on an older
+  interpreter every `test-windows` run (and the Windows stage of `make test`) failed with a
+  `TypeError` before reaching the host. The file is now opened through `Path.open`, which reads the
+  same bytes (BOM dropped, a carriage return inside the password kept) on every supported Python.
+
 ## [3.35.1] - 2026-12-03
 
 ### Fixed
