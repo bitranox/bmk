@@ -126,6 +126,13 @@ def test_the_bmk_section_has_working_defaults() -> None:
     assert settings.debian_newest == "trixie"
     assert settings.manylinux_image == "quay.io/pypa/manylinux_2_28_x86_64"
     assert settings.timeout_seconds == 3600
+    assert settings.requirement == "nuitka>=4.4.1"
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(("spec", "requirement"), [("==4.4.1", "nuitka==4.4.1"), (">=4.4,<5", "nuitka>=4.4,<5")])
+def test_the_nuitka_setting_is_a_version_range_of_nuitka(spec: str, requirement: str) -> None:
+    assert parse_nuitka_settings({"nuitka": spec}).requirement == requirement
 
 
 @pytest.mark.os_agnostic
@@ -137,6 +144,9 @@ def test_the_bmk_section_has_working_defaults() -> None:
         ({"debian_newest": "Trixie"}, "nuitka.debian_newest"),
         ({"timeout_seconds": 0}, "nuitka.timeout_seconds"),
         ({"pyhton": "3.15"}, "nuitka.pyhton"),
+        ({"nuitka": "nuitka>=4.4.1"}, "nuitka.nuitka"),
+        ({"nuitka": "pyinstaller"}, "nuitka.nuitka"),
+        ({"nuitka": ">=4.4.1; sys_platform == 'linux'"}, "nuitka.nuitka"),
     ],
 )
 def test_a_bad_bmk_section_is_refused_naming_the_key(section: dict[str, Any], key: str) -> None:

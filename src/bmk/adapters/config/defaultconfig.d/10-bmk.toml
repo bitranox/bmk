@@ -128,7 +128,7 @@ cooldown = "7 days"
 # [nuitka]
 # python = "3.15"                          # the one Python minor executables are compiled on;
 #                                          # the project must declare its classifier
-# nuitka = ">=4.4.1"                       # the Nuitka requirement installed per build
+# nuitka = ">=4.4.1"                       # the Nuitka versions a build may install (PEP 440)
 # manylinux_image = "quay.io/pypa/manylinux_2_28_x86_64"   # behind the `manylinux` base
 # debian_newest = "trixie"                 # the Debian codename behind the `debian` base
 # timeout_seconds = 3600                   # one target's build plus smoke test

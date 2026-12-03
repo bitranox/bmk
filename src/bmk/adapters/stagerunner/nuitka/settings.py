@@ -20,6 +20,7 @@ import re
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Annotated, Any, cast
 
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, field_validator
 
 from bmk.domain.errors import ConfigurationError, RefusalError
@@ -108,7 +109,7 @@ class NuitkaSettings(BaseModel):
 
     Attributes:
         python: The one Python minor every executable is compiled on.
-        nuitka: The Nuitka requirement installed for each build.
+        nuitka: The Nuitka versions a build may install, a PEP 440 specifier (``>=4.4.1``).
         manylinux_image: The image behind the ``manylinux`` base.
         debian_newest: The Debian codename behind the ``debian`` base.
         timeout_seconds: The longest one target's build and smoke test may take.
@@ -123,6 +124,28 @@ class NuitkaSettings(BaseModel):
     )
     debian_newest: Annotated[str, Field(pattern=r"^[a-z]+$")] = "trixie"
     timeout_seconds: Annotated[int, Field(ge=1, le=_MAX_TIMEOUT_SECONDS)] = 3600
+
+    @field_validator("nuitka", mode="after")
+    @classmethod
+    def _specifier(cls, value: str) -> str:
+        # A version range of Nuitka only: a package name or an environment marker here would
+        # install something else, or nothing, under the name of the build's compiler.
+        try:
+            SpecifierSet(value)
+        except InvalidSpecifier:
+            msg = f"{value!r} is not a version range such as '>=4.4.1'"
+            raise ValueError(msg) from None
+        return value.strip()
+
+    @property
+    def requirement(self) -> str:
+        """What the build installs: ``nuitka`` with this version range.
+
+        Example:
+            >>> NuitkaSettings(nuitka="==4.4.1").requirement
+            'nuitka==4.4.1'
+        """
+        return f"nuitka{self.nuitka}"
 
 
 def load_nuitka_project(tool_bmk: Mapping[str, Any], *, scripts: Mapping[str, str]) -> NuitkaProject | None:
