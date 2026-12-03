@@ -1,0 +1,168 @@
+"""One executable build target of ``bmk build-exe``, and the file name its asset gets.
+
+Purpose
+-------
+A project lists its targets in ``[tool.bmk.nuitka] targets`` and a test build names one with
+``--target``; both are strings of the grammar ``<os>-<arch>[-<base>]``. They are parsed here,
+once, into an :class:`ExeTarget`, so the builders branch on members rather than slicing names.
+
+A Linux target names its BASE, not a distribution: a binary runs on the glibc it was linked
+against and every newer one, so what matters is the floor the base image sets. ``manylinux`` and
+``debian`` take their image from bmk's configuration; ``manylinux_2_<N>`` and
+``debian-<codename>`` pin one. The glibc a build really got is read inside the container and
+goes into the asset's file name (:func:`asset_name`), never derived from a table here.
+
+System Role
+-----------
+Domain layer: pure value logic, no I/O.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import NamedTuple, TypeVar
+
+from bmk.domain.enums import ExeArch, ExeOS, LinuxBase
+
+# ASCII digits and letters only: `\d` and str.isdigit() also accept other scripts' digits,
+# which no manylinux tag or Debian codename holds.
+_MANYLINUX = re.compile(r"manylinux(?:_([0-9]+_[0-9]+))?")
+_DEBIAN = re.compile(r"debian(?:-([a-z]+))?")
+_GLIBC = re.compile(r"[0-9]+\.[0-9]+")
+
+_PartEnum = TypeVar("_PartEnum", ExeOS, ExeArch)
+
+
+class ExeTargetError(ValueError):
+    """A target name or asset request outside the grammar.
+
+    A ``ValueError``, so a Pydantic validator at the pyproject boundary reports it as a field
+    error, and the CLI turns it into a refusal of the right kind.
+
+    Example:
+        >>> issubclass(ExeTargetError, ValueError)
+        True
+    """
+
+
+class ExeTarget(NamedTuple):
+    """An operating system, a CPU architecture and, on Linux, the base image family.
+
+    Attributes:
+        os: The operating system the executable runs on.
+        arch: The CPU architecture it runs on.
+        base: The Linux base family; None on Windows.
+        pin: The pinned manylinux tag (``2_34``) or Debian codename (``bookworm``); empty
+            when the base takes its image from bmk's configuration.
+
+    Example:
+        >>> target = ExeTarget.parse("linux-x86_64-debian-bookworm")
+        >>> target.base, target.pin
+        (<LinuxBase.DEBIAN: 'debian'>, 'bookworm')
+        >>> ExeTarget.parse("windows-x86_64").name
+        'windows-x86_64'
+    """
+
+    os: ExeOS
+    arch: ExeArch
+    base: LinuxBase | None = None
+    pin: str = ""
+
+    @property
+    def name(self) -> str:
+        """The target written back in the grammar it was parsed from."""
+        head = f"{self.os.value}-{self.arch.value}"
+        if self.base is None:
+            return head
+        return f"{head}-{self._base_name()}"
+
+    def _base_name(self) -> str:
+        if self.base is LinuxBase.MANYLINUX:
+            return f"manylinux_{self.pin}" if self.pin else "manylinux"
+        return f"debian-{self.pin}" if self.pin else "debian"
+
+    @classmethod
+    def parse(cls, name: str) -> ExeTarget:
+        """Parse ``<os>-<arch>[-<base>]``.
+
+        Args:
+            name: The target as a project or the command line spells it.
+
+        Returns:
+            The parsed target.
+
+        Raises:
+            ExeTargetError: The name is outside the grammar; the message quotes it and says why.
+        """
+        os_part, has_arch, rest = name.partition("-")
+        if not has_arch:
+            raise ExeTargetError(f"target {name!r} is not of the form <os>-<arch>[-<base>]")
+        arch_part, has_base, base_text = rest.partition("-")
+        exe_os = _member(ExeOS, os_part, name, "os")
+        arch = _member(ExeArch, arch_part, name, "arch")
+        base_part = base_text if has_base else None
+        if exe_os is ExeOS.WINDOWS:
+            if base_part is not None:
+                raise ExeTargetError(f"target {name!r}: a windows target takes no base")
+            return cls(exe_os, arch)
+        if base_part is None:
+            raise ExeTargetError(f"target {name!r}: a linux target needs a base (manylinux or debian)")
+        base, pin = _parse_base(base_part, name)
+        return cls(exe_os, arch, base, pin)
+
+
+def _member(enum: type[_PartEnum], text: str, name: str, what: str) -> _PartEnum:
+    try:
+        return enum(text)
+    except ValueError:
+        allowed = ", ".join(member.value for member in enum)
+        raise ExeTargetError(f"target {name!r}: unknown {what} {text!r} (one of: {allowed})") from None
+
+
+def _parse_base(text: str, name: str) -> tuple[LinuxBase, str]:
+    manylinux = _MANYLINUX.fullmatch(text)
+    if manylinux is not None:
+        return LinuxBase.MANYLINUX, manylinux[1] or ""
+    debian = _DEBIAN.fullmatch(text)
+    if debian is not None:
+        return LinuxBase.DEBIAN, debian[1] or ""
+    raise ExeTargetError(
+        f"target {name!r}: unknown base {text!r} (one of: manylinux, manylinux_2_<N>, debian, debian-<codename>)"
+    )
+
+
+def asset_name(entry: str, version: str, target: ExeTarget, *, glibc: str | None, dirty: bool) -> str:
+    """The file name an executable is uploaded under.
+
+    Args:
+        entry: The console script the executable runs, which names it.
+        version: The project version.
+        target: The target it was built for.
+        glibc: The glibc version the Linux build container had (``2.28``); None on Windows.
+        dirty: True when the build came from a working tree with uncommitted changes, so the
+            file cannot be mistaken for a release asset.
+
+    Returns:
+        ``<entry>-<version>[+dirty]-<os>-<arch>.exe`` on Windows,
+        ``<entry>-<version>[+dirty]-linux-<arch>-glibc<X.Y>`` on Linux. Two Linux bases that
+        resolve to the same glibc get the same name; the caller refuses that collision.
+
+    Raises:
+        ExeTargetError: A Linux target without a readable ``X.Y`` glibc, or a Windows target
+            given one.
+
+    Example:
+        >>> asset_name("mytool", "1.2.3", ExeTarget.parse("linux-x86_64-debian"), glibc="2.41", dirty=False)
+        'mytool-1.2.3-linux-x86_64-glibc2.41'
+    """
+    stem = f"{entry}-{version}{'+dirty' if dirty else ''}-{target.os.value}-{target.arch.value}"
+    if target.os is ExeOS.WINDOWS:
+        if glibc is not None:
+            raise ExeTargetError(f"target {target.name!r}: a windows asset takes no glibc, got {glibc!r}")
+        return f"{stem}.exe"
+    if glibc is None or _GLIBC.fullmatch(glibc) is None:
+        raise ExeTargetError(f"target {target.name!r}: the build reported no readable glibc version ({glibc!r})")
+    return f"{stem}-glibc{glibc}"
+
+
+__all__ = ["ExeTarget", "ExeTargetError", "asset_name"]

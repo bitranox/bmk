@@ -272,9 +272,52 @@ class RefusalKind(str, Enum):
     PRECONDITION = "precondition"
 
 
+class ExeOS(str, Enum):
+    """The operating system an executable built by ``bmk build-exe`` runs on.
+
+    Example:
+        >>> ExeOS("windows")
+        <ExeOS.WINDOWS: 'windows'>
+    """
+
+    WINDOWS = "windows"
+    LINUX = "linux"
+
+
+class ExeArch(str, Enum):
+    """The CPU architecture an executable built by ``bmk build-exe`` runs on.
+
+    Example:
+        >>> ExeArch("aarch64")
+        <ExeArch.AARCH64: 'aarch64'>
+    """
+
+    X86_64 = "x86_64"
+    AARCH64 = "aarch64"
+
+
+class LinuxBase(str, Enum):
+    """The image family a Linux executable is built in, which decides the glibc it needs.
+
+    A Linux binary runs on the glibc it was linked against and every newer one, so the base
+    is chosen by its glibc: ``manylinux`` for the oldest floor, ``debian`` for the newest
+    Debian stable's.
+
+    Example:
+        >>> LinuxBase("debian")
+        <LinuxBase.DEBIAN: 'debian'>
+    """
+
+    MANYLINUX = "manylinux"
+    DEBIAN = "debian"
+
+
 __all__ = [
     "BumpPart",
     "DeployTarget",
+    "ExeArch",
+    "ExeOS",
+    "LinuxBase",
     "OutputFormat",
     "PipelineResult",
     "PyrightPlatform",
