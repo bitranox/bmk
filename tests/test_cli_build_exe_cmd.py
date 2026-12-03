@@ -51,9 +51,10 @@ def _services() -> Callable[[], AppServices]:
     return build
 
 
-def _project(root: Path, *, python: str = "3.15") -> Path:
+def _project(root: Path, *, python: str = "3.15", version: str = "1.2.3") -> Path:
     root.mkdir()
-    (root / "pyproject.toml").write_text(_PYPROJECT.format(python=python), encoding="utf-8")
+    text = _PYPROJECT.format(python=python).replace('version = "1.2.3"', f'version = "{version}"')
+    (root / "pyproject.toml").write_text(text, encoding="utf-8")
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     subprocess.run(["git", "init", "-q"], cwd=root, env=env, check=True)
     return root
@@ -134,3 +135,15 @@ def test_the_nuitka_section_reaches_the_target_list(
 
     assert result.exit_code == 0
     assert "python:3.15-slim-bookworm" in result.output
+
+
+@pytest.mark.os_agnostic
+def test_a_version_that_is_not_pep_440_exits_22(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _project(tmp_path / "proj", version="1.0/../../evil")
+
+    code = _run(project, monkeypatch, "--target", "linux-x86_64-manylinux")
+
+    assert code == ExitCode.INVALID_ARGUMENT
+    assert "is not a PEP 440 version" in capsys.readouterr().err

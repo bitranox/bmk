@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Annotated
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from bmk.domain.errors import RefusalError
+from bmk.domain.exe_target import ASSET_FILE_PATTERN
 
 from ..helpers._testall_record import bmk_state_dir, clean_tree
 from ..helpers._toml_config import load_pyproject_config
@@ -45,7 +46,7 @@ MANIFEST = "release.json"
 CHECKSUMS = "SHA256SUMS"
 
 #: A plain file name: never a path, so nothing outside the staging directory is uploaded.
-_FileName = Annotated[str, Field(pattern=r"^[A-Za-z0-9_+-][A-Za-z0-9._+-]{0,199}$")]
+_FileName = Annotated[str, Field(pattern=ASSET_FILE_PATTERN)]
 
 
 class ReleaseAssetsError(RefusalError):

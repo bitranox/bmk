@@ -9,18 +9,20 @@ import pytest
 from bmk.adapters.stagerunner.helpers._toml_config import PyprojectConfig
 from bmk.adapters.stagerunner.nuitka.plan import BuildPaths, plan_build
 from bmk.adapters.stagerunner.nuitka.settings import NuitkaSettings
-from bmk.domain.errors import ConfigurationError, RefusalError
+from bmk.domain.errors import ConfigurationError, InvalidProjectVersionError, RefusalError
 from bmk.domain.exe_target import ExeTarget
 
 _ALL_PATHS = BuildPaths(docker=True, windows=True)
 _CLASSIFIERS = ["Programming Language :: Python :: 3.14", "Programming Language :: Python :: 3.15"]
 
 
-def _config(*, table: dict[str, Any] | None = None, classifiers: list[str] | None = None) -> PyprojectConfig:
+def _config(
+    *, table: dict[str, Any] | None = None, classifiers: list[str] | None = None, version: str = "1.2.3"
+) -> PyprojectConfig:
     data: dict[str, Any] = {
         "project": {
             "name": "mytool",
-            "version": "1.2.3",
+            "version": version,
             "classifiers": _CLASSIFIERS if classifiers is None else classifiers,
             "scripts": {"mytool": "mytool.cli:main", "mytool-admin": "mytool.admin:main"},
         },
@@ -168,3 +170,22 @@ def test_every_unbuildable_target_is_named_in_one_refusal() -> None:
     assert "linux-aarch64-debian" in str(caught.value)
     assert "linux-x86_64-manylinux" in str(caught.value)
     assert "windows-x86_64" not in str(caught.value)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("version", "match"),
+    [("", "no version found"), ("1.0/../../evil", "not a PEP 440 version"), ("v1.0.0", "write it as")],
+    ids=["empty", "path", "non-canonical"],
+)
+def test_a_version_bmk_will_not_release_is_refused_before_anything_builds(version: str, match: str) -> None:
+    """The version names every executable, so it must be one bmk would also tag and release."""
+    with pytest.raises(InvalidProjectVersionError, match=match):
+        plan_build(
+            _config(version=version),
+            requested=("windows-x86_64",),
+            entry="",
+            dirty=False,
+            settings=NuitkaSettings(),
+            paths=_ALL_PATHS,
+        )

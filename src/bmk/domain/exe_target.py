@@ -30,6 +30,13 @@ _MANYLINUX = re.compile(r"manylinux(?:_([0-9]+_[0-9]+))?")
 _DEBIAN = re.compile(r"debian(?:-([a-z]+))?")
 _GLIBC = re.compile(r"[0-9]+\.[0-9]+")
 
+#: A file name an executable may be written and uploaded under: never a path, never hidden, and
+#: short enough for every filesystem a release lands on. The release manifest validates with it too.
+ASSET_FILE_PATTERN = r"^[A-Za-z0-9_+-][A-Za-z0-9._+-]{0,199}$"
+_ASSET_FILE = re.compile(ASSET_FILE_PATTERN)
+#: The entry and the version each start the way a file name may, so neither can be empty or ``..``.
+_NAME_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
+
 _PartEnum = TypeVar("_PartEnum", ExeOS, ExeArch)
 
 
@@ -159,10 +166,18 @@ def asset_name(entry: str, version: str, target: ExeTarget, *, glibc: str | None
     if target.os is ExeOS.WINDOWS:
         if glibc is not None:
             raise ExeTargetError(f"target {target.name!r}: a windows asset takes no glibc, got {glibc!r}")
-        return f"{stem}.exe"
+        return _plain_file_name(f"{stem}.exe", entry=entry, version=version)
     if glibc is None or _GLIBC.fullmatch(glibc) is None:
         raise ExeTargetError(f"target {target.name!r}: the build reported no readable glibc version ({glibc!r})")
-    return f"{stem}-glibc{glibc}"
+    return _plain_file_name(f"{stem}-glibc{glibc}", entry=entry, version=version)
 
 
-__all__ = ["ExeTarget", "ExeTargetError", "asset_name"]
+def _plain_file_name(name: str, *, entry: str, version: str) -> str:
+    """``name``, once it is a plain file name: it becomes a path under the output directory."""
+    parts_ok = _NAME_PART.fullmatch(entry) is not None and _NAME_PART.fullmatch(version) is not None
+    if not parts_ok or _ASSET_FILE.fullmatch(name) is None:
+        raise ExeTargetError(f"{name!r} is not a plain file name (entry {entry!r}, version {version!r})")
+    return name
+
+
+__all__ = ["ASSET_FILE_PATTERN", "ExeTarget", "ExeTargetError", "asset_name"]

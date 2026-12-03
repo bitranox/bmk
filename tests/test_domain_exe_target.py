@@ -103,3 +103,15 @@ def test_a_linux_asset_without_a_readable_glibc_is_refused(glibc: str | None) ->
 def test_a_windows_asset_refuses_a_glibc() -> None:
     with pytest.raises(ExeTargetError, match="glibc"):
         asset_name("t", "1", ExeTarget.parse("windows-x86_64"), glibc="2.28", dirty=False)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("entry", "version"),
+    [("my/tool", "1"), ("t", "1/../../evil"), ("t", "1\\x"), ("..", "1"), ("t", ""), ("t", "1 2"), ("a" * 190, "1")],
+    ids=["slash-in-entry", "slash-in-version", "backslash", "dot-entry", "empty-version", "space", "too-long"],
+)
+def test_an_asset_name_that_is_not_a_plain_file_name_is_refused(entry: str, version: str) -> None:
+    """The name becomes a path under the output directory: nothing in it may leave that directory."""
+    with pytest.raises(ExeTargetError, match="not a plain file name"):
+        asset_name(entry, version, ExeTarget.parse("windows-x86_64"), glibc=None, dirty=False)

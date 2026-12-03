@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from bmk.domain.enums import ExeArch, ExeOS
 from bmk.domain.errors import ConfigurationError, RefusalError
 from bmk.domain.exe_target import ExeTarget, ExeTargetError
+from bmk.domain.version import parse_project_version
 
 from .settings import load_nuitka_project, require_build_python, resolve_entry
 
@@ -90,6 +91,7 @@ def plan_build(
     Raises:
         ConfigurationError: No targets, a malformed or repeated target, a malformed table, or
             an entry that is not a console script.
+        InvalidProjectVersionError: ``[project].version`` is not one bmk would release.
         RefusalError: The project does not declare the build minor, or a target has no build
             path on this machine.
     """
@@ -98,6 +100,8 @@ def plan_build(
     targets = _requested_targets(requested) if requested else (table.targets if table else ())
     if not targets:
         raise ConfigurationError("no targets: list them in [tool.bmk.nuitka] targets or pass --target")
+    # The version names every executable, so it must be one bmk also tags and releases.
+    version = str(parse_project_version(config.project.version))
     if entry or table is None:
         name, entry_point = resolve_entry(entry, scripts=scripts)
     else:
@@ -108,7 +112,7 @@ def plan_build(
         targets=targets,
         entry=name,
         entry_point=entry_point,
-        version=config.project.version,
+        version=version,
         dirty=dirty,
         nuitka_args=table.nuitka_args if table else (),
     )
