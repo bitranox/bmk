@@ -1,0 +1,139 @@
+# Nuitka executables on the GitHub release - design
+
+Status: approved 2026-12-03; probes B0 done (results below). Implementation: B1.
+
+## Goal
+
+A project marks in `pyproject.toml` that it ships standalone executables. bmk compiles them with
+Nuitka (onefile) for each listed target, smoke-tests each one, and `make release` attaches them
+to the GitHub release. `bmk build-exe` builds any target on request, without a release, for
+testing.
+
+## Why one Linux build per glibc floor, not per distribution
+
+A Linux binary runs on the glibc it was linked against and every newer one, never an older one.
+One build per CPU architecture, made on the oldest glibc to support, therefore covers every newer
+distribution at once. Two Linux builds per architecture are shipped by decision:
+
+* `manylinux`: the manylinux_2_28 image, glibc 2.28 (widest reach).
+* `debian`: the newest Debian stable (today trixie, glibc 2.41), the floor of the current release.
+
+The glibc version is read inside the build container and goes into the asset's file name.
+
+## The project table
+
+```toml
+[tool.bmk.nuitka]
+targets = [
+  "windows-x86_64",            # the Windows host of bmk's [windows] section, MSVC
+  "linux-x86_64-manylinux",    # manylinux image from bmk config (default manylinux_2_28)
+  "linux-x86_64-debian",       # newest Debian stable from bmk config (today trixie)
+  # "linux-x86_64-debian-bookworm",   # a pinned Debian release, by codename
+  # "linux-x86_64-manylinux_2_34",    # an exact manylinux floor
+]
+entry = "mytool"                         # optional: a [project.scripts] name; default the first
+nuitka-args = ["--include-package-data=mytool"]   # optional, passed through verbatim
+```
+
+Target grammar: `<os>-<arch>[-<base>]`.
+
+| Part   | Values                                                                    |
+|--------|---------------------------------------------------------------------------|
+| `os`   | `windows`, `linux`                                                        |
+| `arch` | `x86_64`, `aarch64`                                                       |
+| `base` | Linux only: `manylinux`, `manylinux_2_<N>`, `debian`, `debian-<codename>` |
+
+Refused before anything builds (exit 2): an unknown or malformed name, a duplicate, a `base` on
+Windows or none on Linux, an `entry` not in `[project.scripts]`, and a target with no build path
+on this machine. `aarch64` has no build path yet, so listing it is refused with that reason.
+
+Executables are compiled only on one Python minor, bmk config `nuitka.python` (default `3.15`). A
+project whose classifiers lack `Programming Language :: Python :: 3.15` is refused with that
+reason before anything builds.
+
+## bmk configuration (`[nuitka]`)
+
+| Key               | Default                                | Meaning                                     |
+|-------------------|----------------------------------------|---------------------------------------------|
+| `python`          | `"3.15"`                               | the minor every executable is compiled on   |
+| `nuitka`          | `">=4.4.1"`                            | the Nuitka requirement installed per build  |
+| `manylinux_image` | `"quay.io/pypa/manylinux_2_28_x86_64"` | the image behind base `manylinux`           |
+| `debian_newest`   | `"trixie"`                             | the codename behind base `debian`           |
+| `timeout_seconds` | `3600`                                 | the bound on one target's build, smoke test |
+
+The Windows build reuses the `[windows]` section (host, user, key, share) of the test gate.
+
+## Asset names
+
+* `mytool-1.2.3-windows-x86_64.exe`
+* `mytool-1.2.3-linux-x86_64-glibc2.28` (manylinux)
+* `mytool-1.2.3-linux-x86_64-glibc2.41` (Debian 13)
+* `SHA256SUMS` over all of them.
+
+A build of a dirty tree carries `+dirty` in the version part (`mytool-1.2.3+dirty-...`) and is
+never cached, so it cannot be mistaken for a release file. The release notes gain one line per
+asset, e.g. "linux-x86_64, built on Debian 13 (trixie), needs glibc 2.41 or newer".
+
+## Builds
+
+**Linux:** `docker run --rm` the base image with the project mounted read-only and a build script
+shipped in. Inside: install a C compiler and patchelf where the image lacks them (Debian), unpack
+the static libpython on manylinux, make a venv from the project plus Nuitka, write a launcher for
+the entry, run `nuitka --mode=onefile`, read the glibc with `os.confstr("CS_GNU_LIBC_VERSION")`,
+run `<exe> --version` there as the smoke test, and copy the executable out. Nothing is written into
+the project tree.
+
+**Windows:** over the test gate's transport (agent copied by scp, run with `-File`, password and
+request on stdin, bounded by the timeout): map the share, make a local venv, run
+`nuitka --mode=onefile --msvc=latest`, smoke-test `--version`, scp the exe back, purge the run dir
+in a `finally`. The agent is authored through pwshpy.
+
+**Cache:** outputs and a manifest (target, glibc, sha256, size) under
+`<git common dir>/bmk/nuitka/<tree hash>/`, the newest 4 trees kept, so `make release` on the same
+content reuses what an earlier `build-exe` made.
+
+## Commands
+
+* `bmk build-exe [--target T ...] [--entry NAME] [--out DIR]`, make form
+  `make build-exe TARGET=T`. Builds the working tree as it is, dirty included. With no `--target`
+  it builds the table's list; a project without the table can still test-build with `--target`.
+  Output goes to `--out` (default `dist/exe/`), and one manifest line per file to stdout or the
+  JSON envelope.
+* `bmk build-exe --list-targets`: the grammar, the bases the current config resolves, and which
+  targets have a build path on this machine.
+* `make release` on a project with the table: after the test-all check and BEFORE any push or tag,
+  require `gh`, build or reuse every target; any failure refuses the release with nothing pushed.
+  After `gh release create`, `gh release upload` each asset plus `SHA256SUMS` and write the notes.
+  `ship` inherits this through release.
+
+Exit codes: 0 ok, 1 a build or smoke test failed, 2 refused (config, missing gh or docker, no
+build path).
+
+Memory: only file paths are held; uploads stream from disk.
+
+## Probe results (B0, 2026-12-03)
+
+Pilot: btx_lib_mail's CLI (4.6.4), Nuitka 4.4.1, onefile, scripts in `nuitka-probe/`.
+
+| Target                 | Interpreter                              | Size (bytes) | Runs on                          |
+|------------------------|------------------------------------------|--------------|----------------------------------|
+| linux-x86_64-debian    | python:3.15-slim-trixie, CPython 3.15.2  | 21,560,088   | glibc 2.41+; refused by bookworm |
+| linux-x86_64-manylinux | manylinux_2_28 `/opt/python/cp315-cp315` | 18,898,408   | glibc 2.28+ (AlmaLinux 8 up)     |
+| windows-x86_64         | uv's CPython 3.15.2, MSVC 14.3           | 19,274,240   | Windows (smoke test on the host) |
+
+Findings the implementation must carry:
+
+* The Debian slim image has no C compiler: install `gcc` and `patchelf`.
+* The manylinux CPython has no shared libpython. Nuitka refuses ("Automatic detection of static
+  libpython failed") until `/opt/_internal/static-libs-for-embedding-only.tar.xz` is unpacked.
+* On Windows, `--msvc=latest` finds the Build Tools through vswhere; `cl.exe` need not be on PATH.
+* Windows PowerShell 5.1 under `$ErrorActionPreference = 'Stop'` dies on a native tool's stderr
+  progress line (uv): run native calls under `Continue` and check `$LASTEXITCODE`.
+* A Nuitka log redirected with `*>` in Windows PowerShell 5.1 is UTF-16.
+* Build times were 6 to 20 minutes per target under load, so `timeout_seconds` defaults to an hour
+  and the release builds run before anything is pushed.
+
+## Out of scope
+
+Code signing of the Windows executable, macOS, musl/Alpine. `aarch64` comes later with its own
+build path.
