@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [3.37.1] - 2026-12-03
+
 ### Fixed
 
 - `build-exe` and `release` no longer fail with "installing nuitka>=4.4.1 failed" (`No solution
