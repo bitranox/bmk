@@ -13,6 +13,7 @@ same name. See [cli-reference.md](cli-reference.md) for the options each accepts
 | `make testintegration-human\|tih` |  | Run integration tests with human-readable output |
 | `make codecov\|coverage\|cov` |  | Upload coverage report to Codecov |
 | `make build\|bld` |  | Build wheel and sdist artifacts |
+| `make build-exe` | `[TARGET="t1 t2"]` `[ARGS="--out DIR --human"]` | Compile onefile executables with Nuitka for the `[tool.bmk.nuitka]` targets, or only the named ones (see `bmk build-exe`) |
 | `make clean\|cln\|cl` |  | Remove build artifacts and caches (KEEPS the venvs) |
 | `make clean-all` |  | Remove build artifacts, caches AND every virtual environment (`.venv*`) |
 | `make run` |  | Run the project CLI |
@@ -22,7 +23,7 @@ same name. See [cli-reference.md](cli-reference.md) for the options each accepts
 | `make bump\|bmp\|b` | subcommands: `[major\|ma]` `[minor\|m]` `[patch\|p]` | Bump patch version (default) |
 | `make commit\|c` | `[MESSAGE...]` or `MSG="..."`; env: `BMK_COMMIT_MESSAGE` | Create a git commit with timestamped message |
 | `make push\|psh\|p` | `[MESSAGE...]` or `MSG="..."`; env: `BMK_GIT_REMOTE` (=origin), `BMK_GIT_BRANCH` (=current) | Run tests, commit, and push to remote |
-| `make release\|rel\|r` |  | Tag `v` + the project version, push, create GitHub release via `gh`; refuses content with no recorded `make test-all` pass |
+| `make release\|rel\|r` |  | Tag `v` + the project version, push, create GitHub release via `gh`; refuses content with no recorded `make test-all` pass; builds and attaches the `[tool.bmk.nuitka]` executables |
 | `make ship\|sh` | `[--ci]` `[--ci-workflow NAME]` `[--release-workflow NAME]`; `[MESSAGE...]` or `MSG="..."` | Push, run `test-all` when the pushed content has no recorded pass, release, wait for a tag-triggered release workflow; `--ci` waits for a dispatched CI run first |
 | `make dependencies\|deps\|d` | `[--update\|-u]`; subcommands: `[update\|u]` | Check and list project dependencies |
 | `make dependencies-update` |  | Update dependencies to latest versions |

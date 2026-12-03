@@ -296,6 +296,41 @@ workers = 1
   `[tool.*]` key here has for a malformed value) but is an error from the environment
   variable, since that one has no "unset" reading to fall back to.
 
+## Executables (`[tool.bmk.nuitka]`)
+
+A project that wants standalone executables on its GitHub releases lists their targets here.
+`make release` then builds every one and attaches it (see
+[cli-reference.md, release](cli-reference.md#release)); `bmk build-exe` builds them, or any
+other target, without a release.
+
+```toml
+[tool.bmk.nuitka]
+targets = [
+    "windows-x86_64",           # on bmk's [windows] host, with MSVC
+    "linux-x86_64-manylinux",   # oldest glibc (manylinux_2_28: Debian 10, RHEL 8 and newer)
+    "linux-x86_64-debian",      # the newest Debian stable's glibc
+]
+entry = "mytool"                # optional: a [project.scripts] name; default the first one
+nuitka-args = ["--include-package-data=mytool"]   # optional, passed to Nuitka as written
+```
+
+| Key           | Default                             | Meaning                                                                                                                                                                                                                             |
+|---------------|-------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `targets`     | required, at least one              | Target names, each once: `windows-x86_64`, `linux-x86_64-manylinux`, `linux-x86_64-manylinux_2_<N>`, `linux-x86_64-debian`, `linux-x86_64-debian-<codename>`. An `aarch64` target is accepted here and refused when it would build. |
+| `entry`       | the first `[project.scripts]` entry | The console script the executable runs. Its value must be `module:function` (no extras, no attribute after the colon).                                                                                                              |
+| `nuitka-args` | none                                | Extra Nuitka arguments. `--mode`, `--onefile`, `--standalone`, `--output-dir` and `--output-filename` are refused: bmk sets them.                                                                                                   |
+
+Unlike the rest of this page, this table is strict: an unknown or misspelt key, a malformed value
+or an unknown target is refused (`bmk build-exe` exits 78, `make release` stops before it pushes)
+instead of being ignored, because a key nobody
+reads would silently ship a release without the executable it asked for.
+
+The project must also declare the classifier of the Python the executables are compiled on,
+`Programming Language :: Python :: 3.15` by default (bmk's `nuitka.python`), and its
+`[project].version` must be one bmk would release, since it names every file. bmk's own `[nuitka]`
+config section (the Python, the Nuitka version range, the images, the timeout) is described in
+`defaultconfig.d/10-bmk.toml`.
+
 ## The keys bmk writes back
 
 | Key                               | Behaviour                                                                                                                                                                                                 |

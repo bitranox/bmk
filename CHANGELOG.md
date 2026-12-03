@@ -6,6 +6,30 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Added
+
+- **Standalone executables on the GitHub release.** A project that lists targets under
+  `[tool.bmk.nuitka]` in its `pyproject.toml` gets onefile executables compiled with Nuitka:
+  `windows-x86_64` on the `[windows]` host with MSVC, `linux-x86_64-manylinux` (the oldest glibc,
+  manylinux_2_28 by default) and `linux-x86_64-debian` (the newest Debian stable) in docker on this
+  machine, plus pinned forms `linux-x86_64-manylinux_2_<N>` and `linux-x86_64-debian-<codename>`.
+  `make release` (and `ship`) gains a first stage, `build_exe`: it needs `gh`, a clean tree and the
+  `test-all` pass, builds every target before anything is pushed, and after creating the release
+  uploads the executables and a `SHA256SUMS` file, with one line per executable in the release
+  notes. A Linux executable's name states the glibc it needs
+  (`mytool-1.2.3-linux-x86_64-glibc2.28`). A project without the table releases as before.
+- **`bmk build-exe` / `make build-exe`** builds the table's targets, or only the ones `--target`
+  (make: `TARGET="..."`) names, from the working tree as it is, for a test without a release; a
+  dirty tree's files carry `+dirty`. `--list-targets` shows every target form and whether this
+  machine can build it. A clean tree's build is cached under the git dir, so the same commit builds
+  again in seconds. Every executable is compiled on one Python, bmk's `nuitka.python` (default
+  `3.15`), and the project must declare that classifier. Exit codes: 0 built, 1 a target failed,
+  2 it cannot build here, 22 a version bmk would not release, 78 a bad target or table.
+- **`[nuitka]` config section**: `python`, `nuitka` (the Nuitka version range, default
+  `>=4.4.1`), `manylinux_image`, `debian_newest` (default `trixie`), `timeout_seconds`.
+- `aarch64` targets are accepted in the table and refused at build time: only x86_64 is built so
+  far.
+
 ## [3.36.0] - 2026-12-03
 
 ### Changed

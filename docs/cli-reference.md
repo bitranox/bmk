@@ -118,6 +118,64 @@ bmk --set windows.timeout_seconds=600 test-windows
 
 ---
 
+### build-exe
+
+Compile the project into onefile executables with [Nuitka](https://nuitka.net). It builds the
+targets the project's `[tool.bmk.nuitka]` table lists (see
+[pyproject-reference.md](pyproject-reference.md#executables-toolbmknuitka)), or only the ones
+`--target` names, listed in the table or not. A project without the table can still test-build with
+`--target`; the executable then runs the first `[project.scripts]` entry, or the one `--entry` names.
+
+Targets are `<os>-<arch>[-<base>]`:
+
+| Target                           | Built                                                                    |
+|----------------------------------|--------------------------------------------------------------------------|
+| `windows-x86_64`                 | on the host of bmk's `[windows]` section, with MSVC (VS Build Tools)     |
+| `linux-x86_64-manylinux`         | in `nuitka.manylinux_image` (default manylinux_2_28, glibc 2.28)         |
+| `linux-x86_64-manylinux_2_<N>`   | in `quay.io/pypa/manylinux_2_<N>_x86_64`                                 |
+| `linux-x86_64-debian`            | in `python:<nuitka.python>-slim-<nuitka.debian_newest>` (default trixie) |
+| `linux-x86_64-debian-<codename>` | in that Debian release's `python` image                                  |
+| `<os>-aarch64[-<base>]`          | refused: only x86_64 is built so far                                     |
+
+A Linux binary runs on the glibc it was linked against and every newer one, so a manylinux build
+reaches older distributions and a Debian build the newest. Each Linux target runs in its own docker
+container: the project's files (tracked plus untracked-not-ignored, as they are in the working
+tree) are copied in, a venv is synced from `uv.lock` (`uv sync --frozen --no-dev`, or a plain
+install when there is no lock), Nuitka compiles in onefile mode, and the result must answer
+`--version` before it counts. The glibc in the file name is read inside the container. The Windows
+target goes through the same share and agent as [test-windows](#test-windows) and is smoke-tested
+the same way on the Windows host.
+
+Every executable is compiled on ONE Python minor, `nuitka.python` (default `3.15`), and the project
+must declare its `Programming Language :: Python :: X.Y` classifier; without it nothing builds.
+
+File names are `<entry>-<version>-windows-x86_64.exe` and `<entry>-<version>-linux-x86_64-glibc<X.Y>`.
+A build from a working tree with uncommitted changes carries `+dirty` after the version
+(`mytool-1.2.3+dirty-linux-x86_64-glibc2.41`), so it cannot pass for a release file, and is never
+cached. A clean tree's build is cached in `<git common dir>/bmk/nuitka/cache` (the newest 4 keys
+kept); building the same commit with the same settings again copies it from there.
+
+Output is a JSON manifest (`ok`, `entry`, `version`, `dirty`, `assets` with `target`, `file`,
+`glibc`, `size` and `sha256`, and `failed` with each failure's last log lines), or with `--human`
+one line per executable, the build logs streaming to stderr as they come.
+
+|  |  |
+|---|---|
+| **Options** | `--target TARGET` (repeatable)  -  build only these; `--entry NAME`  -  the `[project.scripts]` name to compile; `--out DIR`  -  default `dist/exe`; `--list-targets`  -  the target forms and which build here; `--human`  -  text output |
+| **Make** | `make build-exe`, `make build-exe TARGET=linux-x86_64-debian`, `make build-exe TARGET="windows-x86_64 linux-x86_64-manylinux"` |
+| **Config** | `[nuitka]`: `python`, `nuitka`, `manylinux_image`, `debian_newest`, `timeout_seconds` (per target); `[windows]` for the Windows target |
+| **Needs** | Linux targets: docker and uv on PATH. Windows target: bmk's `[windows]` section and a project below `windows.local_share_root` |
+| **Exit codes** | `0` every target built, `1` a target failed (build or smoke test), `2` it cannot build here (no docker or uv, no Windows host, outside git, no classifier for `nuitka.python`, an aarch64 target), `22` a `[project].version` bmk would not release, `78` a bad target name, `[nuitka]` section or `[tool.bmk.nuitka]` table |
+
+```bash
+bmk build-exe --list-targets
+bmk build-exe --human
+bmk build-exe --target linux-x86_64-debian-bookworm --out /tmp/exe
+make build-exe TARGET=windows-x86_64
+```
+
+---
+
 ### testintegration
 
 Run integration tests only (tests marked `@pytest.mark.integration`) - the long-running / external
@@ -271,6 +329,18 @@ Python) is what vouches for the oldest. A passing `test-all` on a clean work tre
 commit's tree in the repository's common git dir; the commit `make push` adds on an already
 committed tree keeps the same tree, so it keeps the pass. Run `make test-all` on the commit, then
 `make release`, or use `make ship`, which runs it when needed.
+
+A project with a `[tool.bmk.nuitka]` table also gets its executables attached. The release's first
+stage, `build_exe`, requires `gh` on PATH, a clean work tree (untracked files count: the build
+copies them) and the `test-all` pass, then builds every target of the table as
+[build-exe](#build-exe) does, from the cache when the same commit was built before. A target that
+fails stops the release before anything is pushed or tagged. The executables, a `SHA256SUMS` file
+and a manifest bound to the commit's tree and version wait in `<git common dir>/bmk/nuitka/release`;
+after creating the GitHub release, `release` checks each file against the manifest, adds one line
+per executable to the release notes (for Linux, the glibc it needs and the image it was built on)
+and uploads them with `gh release upload --clobber`. When an upload fails, `release` exits 1 with
+the tag already pushed; running `make release` again uploads them. A project without the table
+passes the stage untouched.
 
 |                  |                                                        |
 |------------------|--------------------------------------------------------|
