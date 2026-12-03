@@ -204,8 +204,13 @@ _BLD_PIPELINE: tuple[Stage, ...] = (
 # VIRTUAL_ENV / PIPAPI_PYTHON_LOCATION (pip-audit crashed on the vanished interpreter;
 # pyright/cache deletions were latent flakiness). So push does NOT clean before `test`;
 # the sole `clean` runs at order 30, AFTER `test`, leaving every pin valid throughout.
+#
+# update_deps raises outdated floors (deps_update), exactly as the test pipeline's first stage does.
+# The bare check (`deps`) here refused a floor a fresh release had just outdated and stopped the
+# push before `test`, whose own update_deps would have raised it. It runs alone at order 10, never
+# inside the order-20 batch: `build` reads pyproject.toml there while the floors would change.
 _PUSH_PIPELINE: tuple[Stage, ...] = (
-    Stage("update_deps", 10, PipelineAction("deps")),
+    Stage("update_deps", 10, PipelineAction("deps_update")),
     Stage("build", 20, ToolAction(tools.python_build_argv)),
     Stage("test", 20, PipelineAction("test")),
     Stage("clean", 30, PipelineAction("clean")),

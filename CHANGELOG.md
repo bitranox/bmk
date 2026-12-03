@@ -6,6 +6,15 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`make push` no longer stops when a dependency has a new release.** Its first stage ran only
+  the `deps` check, which fails on any floor behind the latest PyPI release, so a release minutes
+  old aborted the push before `test`, whose own first stage would have raised that floor. The
+  stage now runs `deps_update`, as `make test` does: it raises the floors, upgrades `uv.lock` and
+  re-syncs the venv, and the push commits the result. It still runs alone, before `build` and
+  `test`, so the build never reads a `pyproject.toml` that is being rewritten.
+
 ## [3.35.0] - 2026-12-02
 
 ### Added

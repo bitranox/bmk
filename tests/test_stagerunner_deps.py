@@ -485,3 +485,29 @@ def test_a_cooldown_uv_refuses_is_reported_inside_the_deps_update_capture(
     assert sink.getvalue().startswith(f"{pyproject}: "), sink.getvalue()
     assert "cooldown" in sink.getvalue()
     assert str(pyproject) not in err, err
+
+
+@pytest.mark.parametrize("pipeline", ["push", "test"])
+def test_the_first_stage_raises_an_outdated_floor_instead_of_refusing_it(
+    pipeline: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A floor a fresh release outdated must be raised, not refused, before the gates run.
+
+    The stand-in answers like the real helper: the check (update=False) exits 1 on an outdated
+    floor, the update (update=True) raises it and exits 0. push once ran the check here, so a
+    push in a repo with one outdated dev dependency failed in a second, before its own test
+    stage, whose first stage raises that very floor, ever started.
+    """
+    from bmk.adapters.stagerunner.helpers import _dependencies
+
+    calls: list[bool] = []
+
+    def _fake(**kw: Any) -> int:
+        calls.append(bool(kw.get("update")))
+        return 0 if kw.get("update") else 1
+
+    monkeypatch.setattr(_dependencies, "main", _fake)
+    first = PIPELINES[pipeline][0]
+    assert first.name == "update_deps"
+    rc = first.action(_ctx(tmp_path, ToolOutputFormat.JSON), CapturingSink())
+    assert (rc, calls) == (0, [True])

@@ -216,7 +216,9 @@ bmk c quick patch
 
 ### push
 
-Run the test suite, commit any staged changes, and push to the remote.
+Raise outdated dependency floors (the `deps_update` pipeline, as `make test` starts), build and
+run the test suite in parallel, clean, commit every change in the work tree (`git add -A`), and
+push to the remote.
 
 |                  |                                                                                                                                |
 |------------------|--------------------------------------------------------------------------------------------------------------------------------|
