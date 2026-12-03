@@ -25,6 +25,7 @@ Contents:
 from __future__ import annotations
 
 from .build_cmd import cli_bld, cli_build
+from .buildexe_cmd import cli_build_exe
 from .bump_cmd import cli_b, cli_bmp, cli_bump
 from .clean_cmd import cli_cl, cli_clean, cli_cln
 from .cleanall_cmd import cli_clean_all
@@ -52,6 +53,7 @@ __all__ = [
     "cli_bld",
     "cli_bmp",
     "cli_build",
+    "cli_build_exe",
     "cli_bump",
     "cli_c",
     "cli_cl",

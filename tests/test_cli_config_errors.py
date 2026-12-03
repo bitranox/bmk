@@ -52,7 +52,9 @@ UNREADABLE = PermissionError(13, "Permission denied", "/etc/xdg/app/config.toml"
 #: ``test``/``t`` and ``custom`` read ``[bmk]`` (package_name, show_warnings) for their pipeline;
 #: they refuse before the pipeline starts, so these arguments never run one here.
 #: ``test-windows`` reads ``[windows]`` (host, share, password file) and refuses the same way.
+#: ``build-exe`` reads ``[nuitka]`` and ``[windows]`` and refuses before it plans a build.
 NEEDS_CONFIG: dict[str, list[str]] = {
+    "build-exe": ["build-exe"],
     "config": ["config"],
     "custom": ["custom", "deploy"],
     "send-email": ["send-email", "--to", "a@example.com", "--subject", "s", "--body", "b"],

@@ -280,7 +280,7 @@ _ensure_bmk:
 # All targets that accept trailing arguments
 _BMK_TARGETS := test t test-all test-windows test-human th testintegration testi ti testintegration-human tih \
 	codecov coverage cov \
-	build bld clean cln cl clean-all run ensure \
+	build bld build-exe clean cln cl clean-all run ensure \
 	bump-major bump-minor bump-patch bump \
 	commit c push psh p release rel r ship sh \
 	dependencies deps d dependencies-update \
@@ -340,6 +340,10 @@ coverage cov: _ensure_bmk
 # ──────────────────────────────────────────────────────────────
 # Build & Clean
 # ──────────────────────────────────────────────────────────────
+
+.PHONY: build-exe
+build-exe: _ensure_bmk  ## Compile onefile executables with Nuitka (TARGET=linux-x86_64-debian: only those targets)
+	$(BMK) build-exe $(foreach t,$(TARGET),--target $(t)) $(ARGS)
 
 .PHONY: build bld
 build: _ensure_bmk  ## Build wheel and sdist artifacts [alias: bld]

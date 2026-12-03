@@ -7,8 +7,10 @@ through the share. The assets land in the output directory (default ``dist/exe``
 the manifest: JSON by default, one line per file with ``--human``, where the build logs stream to
 stderr as well.
 
-Exit codes: 0 every target built, 1 a target failed, refusals end the command through
-:class:`~bmk.domain.errors.RefusalError` (exit 2 or the configuration code).
+:func:`build_exe` returns 0 when every target built and 1 when one failed; anything refused
+before a build starts is raised as a :class:`~bmk.domain.errors.RefusalError`, whose kind the CLI
+turns into its exit code (a precondition: 2, as test-windows; a bad argument or configuration:
+22 or 78).
 
 Contents:
     * :class:`BuildExeOptions` - what the command line asked for.
