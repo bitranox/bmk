@@ -238,6 +238,8 @@ class TestReleaseOrchestrator:
             _release, "load_pyproject_config", fake_of(_release.load_pyproject_config).returning(config)
         )
         monkeypatch.setattr(_release, "ensure_clean", fake_of(_release.ensure_clean).returning(None))
+        # The test-all gate reads real git; its refusal is covered in test_release_requires_test_all.py.
+        monkeypatch.setattr(_release, "untested_content", fake_of(_release.untested_content).returning(None))
         monkeypatch.setattr(_release, "git_branch", fake_of(_release.git_branch).returning("main"))
 
         def git_push(remote: str, ref: str) -> None:

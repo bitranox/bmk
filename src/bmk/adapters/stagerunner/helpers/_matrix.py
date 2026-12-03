@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from pydantic import ValidationError
 
 from bmk.adapters.stagerunner.helpers._coverage import CoverageConfig
+from bmk.adapters.stagerunner.helpers._testall_record import clean_tree, head_tree, record_pass
 from bmk.adapters.stagerunner.helpers._parallel import (
     ParallelSupport,
     PytestPlugins,
@@ -386,7 +387,7 @@ def _configured_pytest_workers(project_dir: Path, env: Mapping[str, str] | None)
     return resolve_test_workers(configured, env=env if env is not None else os.environ)
 
 
-def main(
+def _run_matrix(
     *,
     project_dir: Path,
     quiet: bool = True,
@@ -438,3 +439,69 @@ def main(
 
     _print_report(results)
     return _exit_code(results)
+
+
+def _record_the_pass(project_dir: Path, tested_tree: str | None) -> None:
+    """Record a passing run for the tree it tested, or say on stderr why it is not recorded.
+
+    ``release`` refuses content with no recorded pass, so a pass that goes unrecorded must say so
+    here rather than surface later as a refused release.
+    """
+    if tested_tree is None and head_tree(project_dir) is None:
+        print(
+            "[test-all] passed, but not recorded for a release: there is no commit to record it for "
+            "(not a git repository, or no commit yet)",
+            file=sys.stderr,
+        )
+        return
+    if tested_tree is None:
+        print(
+            "[test-all] passed, but not recorded for a release: the work tree was not clean when the run "
+            "started (commit or remove the changes `git status` lists, then run test-all again)",
+            file=sys.stderr,
+        )
+        return
+    if clean_tree(project_dir) != tested_tree:
+        print(
+            "[test-all] passed, but not recorded for a release: the work tree changed during the run "
+            "(commit what changed, then run test-all again)",
+            file=sys.stderr,
+        )
+        return
+    record_pass(project_dir, tested_tree)
+    print(f"[test-all] pass recorded for tree {tested_tree[:12]}; `make release` will accept this content")
+
+
+def main(
+    *,
+    project_dir: Path,
+    quiet: bool = True,
+    run_cell: Callable[..., CellResult] = run_version_cell,
+    prepare_minors: Callable[..., None] = ensure_minors_installed,
+    env: Mapping[str, str] | None = None,
+) -> int:
+    """Run the version matrix; exit non-zero if any cell is not PASS. Record a pass for release.
+
+    The matrix itself is ``_run_matrix``. Around it, a passing run on a clean work tree records
+    that tree (``_testall_record``), which ``release`` requires before it tags: ``make test`` checks
+    the newest declared Python only, so this run is what vouches for the oldest. The tree is read
+    BEFORE the run, so a change made during it (a ``uv.lock`` rewritten while the version venvs
+    were provisioned) is not credited with a pass it did not get.
+
+    Args:
+        project_dir: The project root.
+        quiet: Capture tool output (JSON mode) rather than streaming it.
+        run_cell: The per-version unit of work; see ``_run_matrix``.
+        prepare_minors: Installs every declared Python before the cells; see ``_run_matrix``.
+        env: Read for the worker settings; ``os.environ`` when None.
+
+    Returns:
+        0 when every cell passed, 1 when one did not, 2 on a refused setting.
+    """
+    tested_tree = clean_tree(project_dir)
+    exit_code = _run_matrix(
+        project_dir=project_dir, quiet=quiet, run_cell=run_cell, prepare_minors=prepare_minors, env=env
+    )
+    if exit_code == 0:
+        _record_the_pass(project_dir, tested_tree)
+    return exit_code

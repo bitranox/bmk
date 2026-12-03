@@ -96,7 +96,9 @@ every OS listed in `[tool.ci].os` (the host only when the key is absent), honour
 `pythonPlatform` and `pyrightconfig.<platform>.json` arms (see `docs/pipelines.md`), so a type
 error that shows only on one OS under one older Python is caught here too.
 Plain `make test` stays on the newest version only. With no classifier, `test-all` tests the
-default interpreter once and warns.
+default interpreter once and warns. A passing `test-all` on a clean work tree is recorded for the
+commit's tree, and `make release` refuses content without one (see `release` in
+`docs/cli-reference.md`).
 
 **Free-threaded builds.** Each minor listed in `[tool.ci] free-threaded` gets a second
 `test-all` cell on its free-threaded build, right after the regular one: `free-threaded =

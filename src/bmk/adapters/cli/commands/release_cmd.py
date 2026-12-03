@@ -55,6 +55,8 @@ def cli_release(args: tuple[str, ...]) -> None:
 
     Reads the version from pyproject.toml, creates an annotated git tag,
     pushes to the remote, and optionally creates a GitHub release via gh CLI.
+    Refuses, before pushing or tagging, content no ``make test-all`` run
+    passed on (``make test`` checks only the newest declared Python).
 
     Example:
         bmk release       # Create release from current version

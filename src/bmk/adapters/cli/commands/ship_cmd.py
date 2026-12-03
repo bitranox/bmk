@@ -7,8 +7,11 @@ is what gates the release; GitHub CI does not run on a push. So ``ship``:
 1. ``push`` - run the local gate, commit, push to the remote.
 2. Only with ``--ci``: dispatch the ``CI`` workflow on the pushed branch and wait
    for that run to pass; abort if it fails.
-3. ``release`` - create the version tag and GitHub release.
-4. Wait for the release workflow, but only when one of the repo's workflows named
+3. ``test-all`` - only when no pass is recorded for the pushed content: ``release``
+   refuses content no ``test-all`` run passed on, since ``make test`` checks the
+   newest declared Python only. A failure stops ``ship`` before the tag.
+4. ``release`` - create the version tag and GitHub release.
+5. Wait for the release workflow, but only when one of the repo's workflows named
    ``--release-workflow`` starts on a tag push or a release event (the public
    template's PyPI publish). A dispatch-only release workflow (the private
    template) never starts on the tag, so waiting for it would only time out.
@@ -39,6 +42,7 @@ import rich_click as click
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from ...stagerunner.helpers._testall_record import untested_content
 from ..constants import CLICK_CONTEXT_SETTINGS
 from ..exit_codes import ExitCode
 from ..typed_click import argument, get_current_context, option
@@ -284,7 +288,7 @@ def _dispatch_and_gate_ci(ci_workflow: str, head_sha: str) -> None:
 
 
 def run_ship(message: tuple[str, ...], ci_workflow: str, release_workflow: str, *, run_ci: bool) -> None:
-    """Execute push, the optional CI run, release, and the release workflow wait.
+    """Execute push, the optional CI run, test-all when needed, release, and the workflow wait.
 
     Args:
         message: The commit message words for ``push``.
@@ -299,6 +303,7 @@ def run_ship(message: tuple[str, ...], ci_workflow: str, release_workflow: str, 
     # `bmk ship` actually runs, not on command registration.
     from .push_cmd import run_push  # noqa: PLC0415
     from .release_cmd import run_release  # noqa: PLC0415
+    from .testall_cmd import run_test_all  # noqa: PLC0415
 
     has_gh = shutil.which("gh") is not None
     if run_ci and not has_gh:
@@ -309,6 +314,12 @@ def run_ship(message: tuple[str, ...], ci_workflow: str, release_workflow: str, 
     head_sha = git_head()
     if run_ci:
         _dispatch_and_gate_ci(ci_workflow, head_sha)
+    untested = untested_content(Path.cwd())
+    if untested is not None:
+        # release refuses content no test-all run passed on (make test checks the newest Python
+        # only); run it here so ship stays one command. It exits on failure, before the tag.
+        logger.info("Running test-all before the release: %s", untested)
+        run_test_all()
     run_release(())
     if not workflow_runs_on_release(release_workflow, _WORKFLOWS_DIR):
         logger.info("No %s workflow starts on the release tag; nothing to wait for.", release_workflow)
@@ -336,8 +347,9 @@ _CI_HELP = "Dispatch the CI workflow on the pushed branch and wait for it to pas
 def cli_ship(message: tuple[str, ...], run_ci: bool, ci_workflow: str, release_workflow: str) -> None:
     """Push, release, and wait for the tag-triggered release workflow.
 
-    Runs ``push`` (the local gate + commit + push) and ``release`` (tag + GitHub
-    release). The local gate is the release gate: GitHub CI is not waited for
+    Runs ``push`` (the local gate + commit + push), then ``test-all`` when no
+    pass is recorded for the pushed content, then ``release`` (tag + GitHub
+    release). The local gates are the release gate: GitHub CI is not waited for
     unless ``--ci`` asks for a dispatched run first. Afterwards ``ship`` waits for
     the release workflow when it starts on the tag (a PyPI publish) and skips the
     wait when it runs only by hand. The waits need the GitHub CLI (``gh``).

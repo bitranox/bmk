@@ -23,7 +23,17 @@ from ._shared import resolve_output_format, run_command
 logger = logging.getLogger(__name__)
 
 
-def _run_test_all(*, human: bool) -> None:
+def run_test_all(*, human: bool = False) -> None:
+    """Run the ``test_all`` pipeline in the current directory; exit the click context on failure.
+
+    Public because ``ship`` runs it before tagging when no pass is recorded for the pushed content.
+
+    Args:
+        human: Stream tool output as text instead of capturing it (JSON mode).
+
+    Raises:
+        click.exceptions.Exit: With the pipeline's exit code when it is not 0.
+    """
     exit_code = run_command(
         Path.cwd(),
         (),
@@ -50,7 +60,7 @@ def cli_test_all(*, human: bool) -> None:
     """
     with lib_log_rich.runtime.bind(job_id="cli-test-all"):
         logger.info("Running the version matrix (test-all)")
-        _run_test_all(human=human)
+        run_test_all(human=human)
 
 
 __all__ = ["cli_test_all"]

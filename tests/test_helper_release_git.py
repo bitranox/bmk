@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from bmk.adapters.stagerunner.helpers import _release
+from bmk.adapters.stagerunner.helpers import _release, _testall_record
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -200,6 +200,9 @@ def test_a_detached_head_is_refused_before_anything_is_tagged_or_pushed(
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "first")
     _git(repo, "checkout", "-q", "--detach")
+    tree = _testall_record.clean_tree(repo)
+    assert tree is not None
+    _testall_record.record_pass(repo, tree)  # past the test-all gate, so the detached check is reached
     monkeypatch.chdir(repo)  # the git wrappers run in the cwd, as under make release
 
     rc = _release.release(project_dir=repo, remote="origin")

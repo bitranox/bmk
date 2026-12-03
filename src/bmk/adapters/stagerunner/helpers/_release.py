@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from bmk.adapters.stagerunner.helpers._plugin_manifest import PluginManifest, PluginManifestError
+from bmk.adapters.stagerunner.helpers._testall_record import untested_content
 from bmk.adapters.stagerunner.helpers._toml_config import load_pyproject_config
 from bmk.domain.version import version_problem
 
@@ -253,6 +254,11 @@ def release(*, project_dir: Path, remote: str | None = None) -> int:
     print(f"[release] Remote: {remote}")
 
     ensure_clean()
+
+    untested = untested_content(project_dir)
+    if untested is not None:
+        print(f"[release] {untested}", file=sys.stderr)
+        return 1
 
     # Push branch
     branch = git_branch()

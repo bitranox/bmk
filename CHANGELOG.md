@@ -6,6 +6,19 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Changed
+
+- **`make release` requires a `make test-all` pass for the content it tags.** `make test` checks
+  only the newest declared Python and no CI runs on a push, so a call that exists only on newer
+  Pythons could reach a release (3.35.0 did). A passing `test-all` on a clean work tree now records
+  the commit's tree in the repository's git dir, and `release` refuses, before it pushes or tags,
+  content with no recorded pass. The record is per tree, so the commit `make push` adds on an
+  already committed tree keeps it, and a pass recorded in a linked worktree counts for a release
+  from the main checkout. A pass on a dirty tree, or a run that changed the tree, is not recorded,
+  and `test-all` says why on stderr.
+- **`make ship` runs `make test-all` before tagging** when the pushed content has no recorded pass,
+  so it stays one command; a failing `test-all` stops it before the tag.
+
 ## [3.35.2] - 2026-12-03
 
 ### Fixed

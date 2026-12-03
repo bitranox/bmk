@@ -265,6 +265,13 @@ bmk b m              # shortest form
 
 Create a versioned release with git tag and GitHub release.
 
+`release` refuses, before it pushes or tags anything, a commit whose content has no recorded
+`test-all` pass: `make test` checks only the newest declared Python, so `test-all` (every declared
+Python) is what vouches for the oldest. A passing `test-all` on a clean work tree records the
+commit's tree in the repository's common git dir; the commit `make push` adds on an already
+committed tree keeps the same tree, so it keeps the pass. Run `make test-all` on the commit, then
+`make release`, or use `make ship`, which runs it when needed.
+
 |                  |                                                        |
 |------------------|--------------------------------------------------------|
 | **Aliases**      | `rel`, `r`                                             |
@@ -544,6 +551,10 @@ a push, and `ship` waits for it only when `--ci` asks for a dispatched run. Afte
 waits for the workflow named by `--release-workflow` only when that workflow starts on a tag push
 or a release event (the public template's PyPI publish); a dispatch-only release workflow is not
 waited for.
+
+Between the push (and the `--ci` run) and the tag, `ship` runs `test-all` when the pushed content
+has no recorded `test-all` pass, since `release` refuses such content; a failing `test-all` stops
+`ship` before the tag, with the push already done.
 
 ```bash
 bmk ship                                     # or: make ship / make sh

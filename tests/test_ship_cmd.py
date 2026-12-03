@@ -239,10 +239,31 @@ def _gate_recorder(order: list[str]) -> Callable[..., None]:
     return _gate
 
 
-def _wire_ship(monkeypatch: pytest.MonkeyPatch, order: list[str], *, gh: str | None, release_runs: bool) -> None:
-    """Replace every outside effect of run_ship with a recorder appending to ``order``."""
+def _wire_ship(
+    monkeypatch: pytest.MonkeyPatch,
+    order: list[str],
+    *,
+    gh: str | None,
+    release_runs: bool,
+    untested: str | None = None,
+) -> None:
+    """Replace every outside effect of run_ship with a recorder appending to ``order``.
+
+    ``untested`` is what the release gate's check answers for the pushed content: None means a
+    ``test-all`` pass is already recorded, so ship goes straight to the release.
+    """
     monkeypatch.setattr(ship_cmd.shutil, "which", _which(gh))
     monkeypatch.setattr("bmk.adapters.cli.commands.push_cmd.run_push", _record(order, "push"))
+    def _test_all(*, human: bool = False) -> None:
+        _ = human
+        order.append("test-all")
+
+    monkeypatch.setattr("bmk.adapters.cli.commands.testall_cmd.run_test_all", _test_all)
+
+    def _untested(_project_dir: Path) -> str | None:
+        return untested
+
+    monkeypatch.setattr(ship_cmd, "untested_content", _untested)
     monkeypatch.setattr("bmk.adapters.cli.commands.release_cmd.run_release", _record(order, "release"))
     monkeypatch.setattr(ship_cmd, "git_head", lambda: "abc")
     monkeypatch.setattr(ship_cmd, "git_branch", lambda: "main")
@@ -271,6 +292,25 @@ def test_run_ship_waits_for_no_ci_run_by_default(monkeypatch: pytest.MonkeyPatch
     _wire_ship(monkeypatch, order, gh="/usr/bin/gh", release_runs=True)
     ship_cmd.run_ship((), "CI", "Release", run_ci=False)
     assert order == ["push", "release", "gate:release:any"]
+
+
+@pytest.mark.os_agnostic
+def test_run_ship_runs_test_all_before_the_release_when_the_pushed_content_has_no_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``release`` refuses content no test-all run passed; ship runs it rather than fail at the tag."""
+    order: list[str] = []
+    _wire_ship(monkeypatch, order, gh="/usr/bin/gh", release_runs=True, untested="no pass")
+    ship_cmd.run_ship((), "CI", "Release", run_ci=False)
+    assert order == ["push", "test-all", "release", "gate:release:any"]
+
+
+@pytest.mark.os_agnostic
+def test_run_ship_with_ci_runs_test_all_after_the_ci_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    order: list[str] = []
+    _wire_ship(monkeypatch, order, gh="/usr/bin/gh", release_runs=False, untested="no pass")
+    ship_cmd.run_ship(("msg",), "CI", "Release", run_ci=True)
+    assert order == ["push", "dispatch:CI@main", "gate:CI:workflow_dispatch", "test-all", "release"]
 
 
 @pytest.mark.os_agnostic
