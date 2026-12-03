@@ -1,0 +1,155 @@
+"""The project's [tool.bmk.nuitka] table and bmk's own [nuitka] section, read at the boundary."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from bmk.adapters.stagerunner.nuitka.settings import (
+    NuitkaSettings,
+    load_nuitka_project,
+    parse_nuitka_settings,
+    require_build_python,
+    resolve_entry,
+)
+from bmk.domain.enums import RefusalKind
+from bmk.domain.errors import ConfigurationError, RefusalError
+from bmk.domain.exe_target import ExeTarget
+
+_SCRIPTS = {"mytool": "mytool.cli:main", "mytool-admin": "mytool.admin:run"}
+
+
+@pytest.mark.os_agnostic
+def test_a_project_without_the_table_ships_no_executables() -> None:
+    assert load_nuitka_project({}, scripts=_SCRIPTS) is None
+    assert load_nuitka_project({"pipelines": {"x": {}}}, scripts=_SCRIPTS) is None
+
+
+@pytest.mark.os_agnostic
+def test_the_table_reads_targets_entry_and_extra_arguments() -> None:
+    project = load_nuitka_project(
+        {
+            "nuitka": {
+                "targets": ["windows-x86_64", "linux-x86_64-debian"],
+                "entry": "mytool-admin",
+                "nuitka-args": ["--include-package-data=mytool"],
+            }
+        },
+        scripts=_SCRIPTS,
+    )
+
+    assert project is not None
+    assert project.targets == (ExeTarget.parse("windows-x86_64"), ExeTarget.parse("linux-x86_64-debian"))
+    assert project.entry == "mytool-admin"
+    assert project.entry_point == "mytool.admin:run"
+    assert project.nuitka_args == ("--include-package-data=mytool",)
+
+
+@pytest.mark.os_agnostic
+def test_without_an_entry_the_first_console_script_is_built() -> None:
+    project = load_nuitka_project({"nuitka": {"targets": ["windows-x86_64"]}}, scripts=_SCRIPTS)
+
+    assert project is not None
+    assert (project.entry, project.entry_point) == ("mytool", "mytool.cli:main")
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("table", "scripts", "reason"),
+    [
+        ({"targets": []}, _SCRIPTS, "targets"),
+        ({}, _SCRIPTS, "targets"),
+        ({"targets": "windows-x86_64"}, _SCRIPTS, "targets"),
+        ({"targets": ["windows-x86_64", "windows-x86_64"]}, _SCRIPTS, "listed twice"),
+        ({"targets": ["macos-x86_64"]}, _SCRIPTS, "unknown os"),
+        ({"targets": ["windows-x86_64"], "entry": "nope"}, _SCRIPTS, "'nope'"),
+        ({"targets": ["windows-x86_64"]}, {}, "[project.scripts]"),
+        ({"targets": ["windows-x86_64"], "nuitka-args": "--lto=yes"}, _SCRIPTS, "nuitka-args"),
+        ({"targets": ["windows-x86_64"], "nuitka-args": ["--output-dir=x"]}, _SCRIPTS, "--output-dir"),
+        ({"targets": ["windows-x86_64"], "nuitka-args": ["--mode=standalone"]}, _SCRIPTS, "--mode"),
+        ({"targets": ["windows-x86_64"], "target": ["linux-x86_64-debian"]}, _SCRIPTS, "target"),
+    ],
+    ids=[
+        "empty-targets",
+        "no-targets",
+        "targets-not-a-list",
+        "duplicate",
+        "bad-target",
+        "unknown-entry",
+        "no-scripts",
+        "args-not-a-list",
+        "args-own-output-dir",
+        "args-own-mode",
+        "misspelt-key",
+    ],
+)
+def test_a_bad_table_is_refused_naming_the_table_and_the_reason(
+    table: dict[str, Any], scripts: dict[str, str], reason: str
+) -> None:
+    with pytest.raises(ConfigurationError) as caught:
+        load_nuitka_project({"nuitka": table}, scripts=scripts)
+
+    message = str(caught.value)
+    assert "[tool.bmk.nuitka]" in message
+    assert reason in message
+
+
+@pytest.mark.os_agnostic
+def test_a_table_that_is_not_a_table_is_refused() -> None:
+    with pytest.raises(ConfigurationError, match=r"\[tool\.bmk\.nuitka\] must be a table"):
+        load_nuitka_project({"nuitka": ["windows-x86_64"]}, scripts=_SCRIPTS)
+
+
+@pytest.mark.os_agnostic
+def test_an_entry_resolves_without_the_table() -> None:
+    assert resolve_entry("", scripts=_SCRIPTS) == ("mytool", "mytool.cli:main")
+    assert resolve_entry("mytool-admin", scripts=_SCRIPTS) == ("mytool-admin", "mytool.admin:run")
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    "value",
+    ["mytool.cli", "mytool.cli:main:x", "mytool.cli:main [extra]", ":main", "mytool.cli:"],
+)
+def test_an_entry_point_the_launcher_cannot_import_is_refused(value: str) -> None:
+    with pytest.raises(ConfigurationError, match="module:function"):
+        resolve_entry("x", scripts={"x": value})
+
+
+@pytest.mark.os_agnostic
+def test_the_bmk_section_has_working_defaults() -> None:
+    settings = parse_nuitka_settings({})
+
+    assert settings == NuitkaSettings()
+    assert settings.python == "3.15"
+    assert settings.debian_newest == "trixie"
+    assert settings.manylinux_image == "quay.io/pypa/manylinux_2_28_x86_64"
+    assert settings.timeout_seconds == 3600
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("section", "key"),
+    [
+        ({"python": "3"}, "nuitka.python"),
+        ({"python": "3.15t"}, "nuitka.python"),
+        ({"debian_newest": "Trixie"}, "nuitka.debian_newest"),
+        ({"timeout_seconds": 0}, "nuitka.timeout_seconds"),
+        ({"pyhton": "3.15"}, "nuitka.pyhton"),
+    ],
+)
+def test_a_bad_bmk_section_is_refused_naming_the_key(section: dict[str, Any], key: str) -> None:
+    with pytest.raises(ConfigurationError, match=key.replace(".", r"\.")):
+        parse_nuitka_settings(section)
+
+
+@pytest.mark.os_agnostic
+def test_the_build_python_must_be_a_declared_classifier() -> None:
+    require_build_python(("3.10", "3.14", "3.15"), python="3.15")
+
+    with pytest.raises(RefusalError) as caught:
+        require_build_python(("3.10", "3.14"), python="3.15")
+
+    assert caught.value.kind is RefusalKind.PRECONDITION
+    assert "Programming Language :: Python :: 3.15" in str(caught.value)

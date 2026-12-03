@@ -1,0 +1,235 @@
+"""What to build and how: a project's ``[tool.bmk.nuitka]`` table and bmk's own ``[nuitka]`` section.
+
+The project table is read only by the commands that build executables (``build-exe`` and a
+``release`` of a project that has the table), so a malformed table refuses those and never
+``make test``. Both readers raise :class:`~bmk.domain.errors.ConfigurationError` with one line per
+refused value, each naming its key, never a validation library's own text.
+
+Contents:
+    * :class:`NuitkaProject` - the validated project table, its entry resolved.
+    * :class:`NuitkaSettings` - bmk's ``[nuitka]`` section, all defaults today's values.
+    * :func:`load_nuitka_project` - the raw ``[tool.bmk]`` table as a :class:`NuitkaProject`.
+    * :func:`parse_nuitka_settings` - the raw ``[nuitka]`` section as :class:`NuitkaSettings`.
+    * :func:`resolve_entry` - a console script name to its ``module:function``.
+    * :func:`require_build_python` - refuse a project that does not declare the build minor.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Annotated, Any, cast
+
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, field_validator
+
+from bmk.domain.errors import ConfigurationError, RefusalError
+from bmk.domain.exe_target import ExeTarget
+
+if TYPE_CHECKING:
+    from pydantic_core import ErrorDetails
+
+__all__ = [
+    "NuitkaProject",
+    "NuitkaSettings",
+    "load_nuitka_project",
+    "parse_nuitka_settings",
+    "require_build_python",
+    "resolve_entry",
+]
+
+_TABLE = "[tool.bmk.nuitka]"
+# bmk decides the build's form and where it lands; a project flag for either would silently
+# fight the onefile build, the asset name or the cache, so it is refused instead.
+_RESERVED_ARGS = ("--mode", "--onefile", "--standalone", "--output-dir", "--output-filename")
+# The launcher bmk writes is `from <module> import <function>`, so only that shape of a
+# console-script value can be built: no extras, no attribute chain after the colon.
+_ENTRY_POINT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*")
+_MAX_TIMEOUT_SECONDS = 86_400
+
+
+def _target_list(value: object) -> object:
+    if not isinstance(value, list):
+        return value
+    names = cast("list[object]", value)
+    return tuple(ExeTarget.parse(name) if isinstance(name, str) else name for name in names)
+
+
+class _ProjectTable(BaseModel):
+    """The table as written; an unknown key is refused so a misspelt one cannot hide."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
+
+    targets: Annotated[tuple[ExeTarget, ...], BeforeValidator(_target_list), Field(min_length=1)]
+    entry: str = ""
+    nuitka_args: tuple[str, ...] = Field(default=(), alias="nuitka-args")
+
+    @field_validator("targets", mode="after")
+    @classmethod
+    def _unique(cls, value: tuple[ExeTarget, ...]) -> tuple[ExeTarget, ...]:
+        seen: set[ExeTarget] = set()
+        for target in value:
+            if target in seen:
+                msg = f"{target.name!r} is listed twice"
+                raise ValueError(msg)
+            seen.add(target)
+        return value
+
+    @field_validator("nuitka_args", mode="after")
+    @classmethod
+    def _not_reserved(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        for arg in value:
+            flag = arg.split("=", 1)[0]
+            if flag in _RESERVED_ARGS:
+                msg = f"{flag} is set by bmk (onefile, its own output directory and file name)"
+                raise ValueError(msg)
+        return value
+
+
+class NuitkaProject(BaseModel):
+    """A project's executables: what to build, from which console script, with which extras.
+
+    Attributes:
+        targets: The targets a release builds, in the order listed.
+        entry: The console script the executable runs (a ``[project.scripts]`` name).
+        entry_point: That script's ``module:function``.
+        nuitka_args: Extra Nuitka arguments, passed through verbatim.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    targets: tuple[ExeTarget, ...]
+    entry: str
+    entry_point: str
+    nuitka_args: tuple[str, ...] = ()
+
+
+class NuitkaSettings(BaseModel):
+    """bmk's ``[nuitka]`` section; an unknown key is refused.
+
+    Attributes:
+        python: The one Python minor every executable is compiled on.
+        nuitka: The Nuitka requirement installed for each build.
+        manylinux_image: The image behind the ``manylinux`` base.
+        debian_newest: The Debian codename behind the ``debian`` base.
+        timeout_seconds: The longest one target's build and smoke test may take.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    python: Annotated[str, Field(pattern=r"^[0-9]+\.[0-9]+$")] = "3.15"
+    nuitka: Annotated[str, Field(min_length=1, max_length=200)] = ">=4.4.1"
+    manylinux_image: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9./_-]*(?::[A-Za-z0-9._-]+)?$")] = (
+        "quay.io/pypa/manylinux_2_28_x86_64"
+    )
+    debian_newest: Annotated[str, Field(pattern=r"^[a-z]+$")] = "trixie"
+    timeout_seconds: Annotated[int, Field(ge=1, le=_MAX_TIMEOUT_SECONDS)] = 3600
+
+
+def load_nuitka_project(tool_bmk: Mapping[str, Any], *, scripts: Mapping[str, str]) -> NuitkaProject | None:
+    """The project's ``[tool.bmk.nuitka]`` table, or None when it has none.
+
+    Args:
+        tool_bmk: The raw ``[tool.bmk]`` table of ``pyproject.toml``.
+        scripts: The project's ``[project.scripts]``.
+
+    Returns:
+        The validated table with its entry resolved, or None when the table is absent.
+
+    Raises:
+        ConfigurationError: The table is malformed; one line per problem, each naming its key.
+    """
+    raw = tool_bmk.get("nuitka")
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ConfigurationError(f"{_TABLE} must be a table, got {type(raw).__name__}")
+    try:
+        table = _ProjectTable.model_validate(dict(cast("Mapping[str, object]", raw)))
+    except ValidationError as exc:
+        problems = "; ".join(_problem("tool.bmk.nuitka", item) for item in exc.errors(include_url=False))
+        raise ConfigurationError(f"{_TABLE}: {problems}") from None
+    entry, entry_point = resolve_entry(table.entry, scripts=scripts, where=_TABLE)
+    return NuitkaProject(targets=table.targets, entry=entry, entry_point=entry_point, nuitka_args=table.nuitka_args)
+
+
+def resolve_entry(entry: str, *, scripts: Mapping[str, str], where: str = "--entry") -> tuple[str, str]:
+    """A console script name and its ``module:function``; an empty name means the first one.
+
+    Args:
+        entry: A ``[project.scripts]`` name, or empty for the first one declared.
+        scripts: The project's ``[project.scripts]``.
+        where: What named the entry, for the refusal message.
+
+    Returns:
+        ``(name, "module:function")``.
+
+    Raises:
+        ConfigurationError: The project declares no console script, the name is not one of
+            them, or its value is not a plain ``module:function`` the launcher can import.
+
+    Example:
+        >>> resolve_entry("", scripts={"tool": "pkg.cli:main"})
+        ('tool', 'pkg.cli:main')
+    """
+    if not scripts:
+        raise ConfigurationError(f"{where}: an executable runs a console script, and [project.scripts] declares none")
+    name = entry or next(iter(scripts))
+    if name not in scripts:
+        known = ", ".join(repr(key) for key in scripts)
+        raise ConfigurationError(f"{where}: entry {name!r} is not in [project.scripts] (declared: {known})")
+    value = scripts[name].strip()
+    if _ENTRY_POINT.fullmatch(value) is None:
+        raise ConfigurationError(
+            f"{where}: [project.scripts] {name!r} = {value!r} is not a plain module:function the build can import"
+        )
+    return name, value
+
+
+def parse_nuitka_settings(section: object) -> NuitkaSettings:
+    """bmk's ``[nuitka]`` section; absent or empty means every default.
+
+    Args:
+        section: The raw ``[nuitka]`` value of bmk's loaded configuration.
+
+    Returns:
+        The validated settings.
+
+    Raises:
+        ConfigurationError: A value is refused; one line per problem, each naming its key.
+
+    Example:
+        >>> parse_nuitka_settings({}).python
+        '3.15'
+    """
+    raw = dict(cast("Mapping[str, object]", section)) if isinstance(section, Mapping) else {}
+    try:
+        return NuitkaSettings.model_validate(raw)
+    except ValidationError as exc:
+        problems = "; ".join(_problem("nuitka", item) for item in exc.errors(include_url=False))
+        raise ConfigurationError(f"bmk configuration: {problems}") from None
+
+
+def require_build_python(declared_minors: tuple[str, ...], *, python: str) -> None:
+    """Refuse a project that does not declare the minor executables are compiled on.
+
+    Args:
+        declared_minors: The ``X.Y`` the project's Python classifiers declare.
+        python: The build minor from bmk's ``[nuitka]`` section.
+
+    Raises:
+        RefusalError: The project does not declare ``python`` (a precondition refusal).
+    """
+    if python in declared_minors:
+        return
+    declared = ", ".join(declared_minors) or "none"
+    raise RefusalError(
+        f"executables are compiled only on Python {python}; add the classifier "
+        f"'Programming Language :: Python :: {python}' (declared: {declared}) or drop {_TABLE}"
+    )
+
+
+def _problem(prefix: str, item: ErrorDetails) -> str:
+    """One refusal line, ``<prefix>.<key>: <reason>``, never echoing a library's internals."""
+    location = ".".join(str(part) for part in item["loc"] if not isinstance(part, int))
+    reason = item["msg"].removeprefix("Value error, ")
+    return f"{prefix}.{location}: {reason}" if location else f"{prefix}: {reason}"
