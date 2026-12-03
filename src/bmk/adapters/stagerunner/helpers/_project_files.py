@@ -139,10 +139,13 @@ def iter_project_files(project_dir: Path) -> Iterator[Path]:
             never passed off as the whole project.
     """
     inside = _run_git(["rev-parse", "--is-inside-work-tree"], project_dir)
-    if inside is not None and inside.returncode == 0 and not _is_ignored_by_its_repository(project_dir):
+    # Inside a .git directory git exits 0 and answers "false": no work tree to list, no failure.
+    in_work_tree = inside is not None and inside.returncode == 0 and inside.stdout.strip() == b"true"
+    if in_work_tree and not _is_ignored_by_its_repository(project_dir):
         candidates = _stream_git_listing(project_dir)
     else:
-        _warn_if_inside_a_checkout(project_dir, inside.stderr if inside else b"git could not be started")
+        if inside is None or inside.returncode != 0:
+            _warn_if_inside_a_checkout(project_dir, inside.stderr if inside else b"git could not be started")
         candidates = _walk(project_dir)
     for path in candidates:
         if _is_project_file(path, project_dir):

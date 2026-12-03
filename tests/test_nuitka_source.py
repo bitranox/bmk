@@ -92,6 +92,22 @@ def test_a_directory_outside_git_is_walked_without_venvs(tmp_path: Path) -> None
 
 
 @pytest.mark.os_agnostic
+def test_a_directory_inside_a_git_dir_is_walked_without_a_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Inside a .git directory git answers "false" with exit 0: there is no work tree to list,
+    # and git did not fail, so nothing is worth a warning.
+    repo = _repo(tmp_path / "proj")
+    root = repo / ".git" / "bmk" / "work"
+    (root / "src").mkdir(parents=True)
+    (root / "src" / "a.py").write_text("", encoding="utf-8")
+
+    listed = _relative(root, iter_project_files(root))
+
+    assert (listed, capsys.readouterr().err) == ({"src/a.py"}, "")
+
+
+@pytest.mark.os_agnostic
 def test_the_listing_is_lazy(tmp_path: Path) -> None:
     root = _repo(tmp_path / "proj")
 
