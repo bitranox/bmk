@@ -26,7 +26,7 @@ import sys
 import uuid
 from dataclasses import dataclass
 from enum import Enum, IntEnum
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict
 
@@ -60,10 +60,12 @@ __all__ = [
     "AgentRequest",
     "AgentResult",
     "AgentStage",
+    "BuildAgentRequest",
     "GateExit",
     "GateVerdict",
     "RemoteOutcome",
     "RemoteRunner",
+    "WindowsRefusedError",
     "WindowsTestsAction",
     "plan_request",
     "read_password",
@@ -90,6 +92,10 @@ class AgentStage(str, Enum):
     SETUP = "setup"  # reading the request, preparing directories, finding the project
     SYNC = "sync"  # uv sync of the VM-local venv from the lock
     PYTEST = "pytest"  # the suite itself
+    PYTHON = "python"  # a build: installing the build's Python with uv
+    BUILD = "build"  # a build: Nuitka compiling the executable
+    SMOKE = "smoke"  # a build: the executable's --version run
+    COPY = "copy"  # a build: copying the executable back to the share; rc 0 here is success
 
 
 class GateExit(IntEnum):
@@ -113,10 +119,12 @@ class AgentRequest(BaseModel):
         sync_args: uv's arguments for the venv sync.
         pytest_args: pytest's arguments after ``-m pytest -p no:cacheprovider``.
         fresh: Delete the venv before syncing it.
+        mode: Tells the agent this is a test run.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    mode: Literal["test"] = "test"
     run_id: str
     share_unc: str
     drive: str
@@ -126,6 +134,44 @@ class AgentRequest(BaseModel):
     sync_args: tuple[str, ...]
     pytest_args: tuple[str, ...]
     fresh: bool = False
+
+
+class BuildAgentRequest(BaseModel):
+    """An executable build on the Windows host; sent like :class:`AgentRequest`.
+
+    The source and the output directory both live on the share, below the project's git
+    directory: the agent copies the source to its local run directory, builds there, and copies
+    the executable back to ``out_rel``.
+
+    Attributes:
+        mode: Tells the agent this is a build.
+        run_id: Names the per-run directory and the copied script.
+        share_unc: The share to map.
+        drive: The drive letter to map it to.
+        user: The account the share is mapped as.
+        source_rel: The staged source below the share root, backslash-separated.
+        out_rel: Where the executable goes, below the share root, backslash-separated.
+        name: The executable's name without ``.exe``.
+        entry_point: The ``module:function`` it runs.
+        python: The Python minor it is compiled on.
+        nuitka_requirement: What the build installs as Nuitka (``nuitka>=4.4.1``).
+        nuitka_args: Extra Nuitka arguments, passed through verbatim.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    mode: Literal["build"] = "build"
+    run_id: str
+    share_unc: str
+    drive: str
+    user: str
+    source_rel: str
+    out_rel: str
+    name: str
+    entry_point: str
+    python: str
+    nuitka_requirement: str
+    nuitka_args: tuple[str, ...] = ()
 
 
 class AgentResult(BaseModel):
@@ -165,12 +211,16 @@ class RemoteRunner(Protocol):
     """Runs the agent on the Windows host and returns what came back (``ssh_runner`` in production)."""
 
     def __call__(
-        self, settings: WindowsSettings, request: AgentRequest, *, password: str, sink: OutputSink
+        self, settings: WindowsSettings, request: AgentRequest | BuildAgentRequest, *, password: str, sink: OutputSink
     ) -> RemoteOutcome: ...
 
 
-class _GateRefusedError(Exception):
-    """The gate cannot run; the message is the one line that says why."""
+class WindowsRefusedError(Exception):
+    """The Windows host cannot be asked; the message is the one line that says why.
+
+    Raised for a project outside the share and for an unreadable password file; the test gate
+    and the executable build both report it as a refusal.
+    """
 
 
 def windows_listed(project_dir: Path) -> bool:
@@ -188,7 +238,7 @@ def share_relative_path(project_dir: Path, settings: WindowsSettings) -> str:
     """The project directory below the share root, as the Windows side spells it.
 
     Raises:
-        _GateRefusedError: The project is not on the share, so the host cannot reach it.
+        WindowsRefusedError: The project is not on the share, so the host cannot reach it.
     """
     root = settings.local_share_root.resolve()
     try:
@@ -198,7 +248,7 @@ def share_relative_path(project_dir: Path, settings: WindowsSettings) -> str:
             f"{project_dir} is not below windows.local_share_root ({root}), so the Windows host cannot "
             f"reach it through {settings.share_unc}"
         )
-        raise _GateRefusedError(msg) from None
+        raise WindowsRefusedError(msg) from None
     return "\\".join(relative.parts)
 
 
@@ -229,7 +279,7 @@ def _pytest_args(ctx: StageContext, probe: ParallelProbe) -> tuple[str, ...]:
     has no answer, and the run stays serial with the plain exclusion.
 
     Raises:
-        _GateRefusedError: ``BMK_TEST_WORKERS`` holds something that is no worker setting.
+        WindowsRefusedError: ``BMK_TEST_WORKERS`` holds something that is no worker setting.
     """
     python = resolve_test_python(ctx)
     plugins = probe(python, env=ctx.env, cwd=ctx.project_dir) if python else PytestPlugins(answered=False)
@@ -237,7 +287,7 @@ def _pytest_args(ctx: StageContext, probe: ParallelProbe) -> tuple[str, ...]:
     try:
         workers = resolve_test_workers(config.workers, env=ctx.env)
     except RefusalError as exc:
-        raise _GateRefusedError(str(exc)) from None
+        raise WindowsRefusedError(str(exc)) from None
     parallel = xdist_args(workers if plugins.support in _PARALLEL else "1", project=plugins)
     markers = marker_args(config.exclude_markers, project=plugins)
     no_cov = ["--no-cov"] if plugins.cov_loaded else []
@@ -251,7 +301,7 @@ def plan_request(
     """Everything the agent needs for one run of this project.
 
     Raises:
-        _GateRefusedError: The project is not on the share, or a test setting is refused.
+        WindowsRefusedError: The project is not on the share, or a test setting is refused.
     """
     project_rel = share_relative_path(ctx.project_dir, settings)
     return AgentRequest(
@@ -276,18 +326,18 @@ def read_password(path: Path) -> str:
     3.13, and bmk supports 3.10.
 
     Raises:
-        _GateRefusedError: The file cannot be read, is empty, or holds more than one line.
+        WindowsRefusedError: The file cannot be read, is empty, or holds more than one line.
     """
     try:
         with path.open(encoding="utf-8-sig", newline="") as handle:
             text = handle.read()
     except (OSError, UnicodeDecodeError) as exc:
         msg = f"cannot read windows.password_file {path}: {type(exc).__name__}"
-        raise _GateRefusedError(msg) from None
+        raise WindowsRefusedError(msg) from None
     secret = text.removesuffix("\n").removesuffix("\r")
     if not secret or "\n" in secret or "\r" in secret:
         msg = f"windows.password_file {path} must hold exactly one non-empty line"
-        raise _GateRefusedError(msg)
+        raise WindowsRefusedError(msg)
     return secret
 
 
@@ -370,7 +420,7 @@ class WindowsTestsAction:
             return GateExit.CANNOT_RUN
         try:
             return self._run(ctx, settings, sink)
-        except _GateRefusedError as exc:
+        except WindowsRefusedError as exc:
             sink.write(f"Error: Windows gate could not run: {exc}\n")
             return GateExit.CANNOT_RUN
 

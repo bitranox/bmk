@@ -28,7 +28,7 @@ from .gate import RESULT_MARKER, AgentResult, RemoteOutcome
 
 if TYPE_CHECKING:
     from ..output import OutputSink
-    from .gate import AgentRequest
+    from .gate import AgentRequest, BuildAgentRequest
     from .settings import WindowsSettings
 
 __all__ = ["AGENT_SCRIPT", "SshRemoteRunner", "parse_result_line"]
@@ -92,7 +92,7 @@ class SshRemoteRunner:
     agent_script: Path = AGENT_SCRIPT
 
     def __call__(
-        self, settings: WindowsSettings, request: AgentRequest, *, password: str, sink: OutputSink
+        self, settings: WindowsSettings, request: AgentRequest | BuildAgentRequest, *, password: str, sink: OutputSink
     ) -> RemoteOutcome:
         remote_name = f"bmk-windows-agent-{request.run_id}.ps1"
         copied = self._copy(settings, remote_name, sink)

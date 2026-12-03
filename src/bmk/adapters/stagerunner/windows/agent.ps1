@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    bmk's Windows test agent: map the share, sync a VM-local venv from the lock, run pytest.
+    bmk's Windows agent: map the share, then run the test suite or build an executable.
 
 .DESCRIPTION
     bmk copies this script to the Windows host under a per-run name and runs it with
@@ -11,12 +11,16 @@
     adapters/stagerunner/windows/gate.py AgentRequest). The password never touches argv,
     a file or a log.
 
-    The project is read straight from the mapped share and nothing is written into it:
+    The request's `mode` picks the job. `test`: the project is read straight from the
+    mapped share and nothing is written into it:
     the venv lives under %LOCALAPPDATA%\bmk\venvs (kept between runs; a run of the same
     checkout started while another is active takes its own <name>.N slot), everything a run
     writes (bytecode, coverage data, hypothesis database) goes to a per-run directory
     under %LOCALAPPDATA%\bmk\runs, which is deleted at the end; run directories older
-    than 24 hours are swept at the start.
+    than 24 hours are swept at the start. `build`: the staged source bmk wrote below the
+    project's git directory is copied into the run directory, compiled there with Nuitka and
+    MSVC, the executable is run once with --version and copied to the request's output
+    directory on the share; a result of stage `copy` with rc 0 is success.
 
     Output: uv's and pytest's lines are streamed as they come, then exactly one line
     `BMK-WINDOWS-RESULT <base64 of UTF-8 JSON>` carrying {stage, rc, detail}. The result
@@ -198,6 +202,79 @@ function Invoke-VenvGate {
     return @{ stage = 'pytest'; rc = $rc; detail = '' }
 }
 
+function Invoke-Build {
+    # An executable build: copy the staged source off the share, compile it with Nuitka and MSVC
+    # in this run's local directory, smoke-test it, and copy the executable back to the share.
+    param($Request, [string]$RunDir)
+    $source = $Request.drive + '\' + $Request.source_rel
+    $out = $Request.drive + '\' + $Request.out_rel
+    if (-not (Test-Path -LiteralPath (Join-Path $source 'pyproject.toml'))) {
+        return @{ stage = 'setup'; rc = 1; detail = "no pyproject.toml at $source on the mapped share" }
+    }
+    Initialize-RunEnvironment -RunDir $RunDir
+    $src = Join-Path $RunDir 'src'
+    Copy-Item -LiteralPath $source -Destination $src -Recurse -Force
+    Set-Location -LiteralPath $src
+
+    $rc = Invoke-Streamed -FilePath 'uv' -ArgumentList @('python', 'install', $Request.python)
+    if ($rc -ne 0) {
+        return @{ stage = 'python'; rc = $rc; detail = "uv python install $($Request.python) failed" }
+    }
+    # install keeps an installed release candidate; upgrade moves it to the newest patch. Best
+    # effort, like bmk's own venv provisioning: offline it fails and the installed one is used.
+    $rc = Invoke-Streamed -FilePath 'uv' -ArgumentList @('python', 'upgrade', $Request.python)
+    if ($rc -ne 0) {
+        [Console]::Out.WriteLine("bmk-windows: uv python upgrade $($Request.python) failed (exit $rc); building on the installed one")
+    }
+
+    $venv = Join-Path $RunDir 'venv'
+    if (Test-Path -LiteralPath (Join-Path $src 'uv.lock')) {
+        $env:UV_PROJECT_ENVIRONMENT = $venv
+        $rc = Invoke-Streamed -FilePath 'uv' -ArgumentList @('sync', '--frozen', '--no-dev', '--no-editable', '--python', $Request.python)
+        Remove-Item -LiteralPath 'Env:UV_PROJECT_ENVIRONMENT' -ErrorAction SilentlyContinue
+    } else {
+        $rc = Invoke-Streamed -FilePath 'uv' -ArgumentList @('venv', '--python', $Request.python, $venv)
+        if ($rc -eq 0) {
+            $rc = Invoke-Streamed -FilePath 'uv' -ArgumentList @('pip', 'install', '--python', (Join-Path $venv 'Scripts\python.exe'), $src)
+        }
+    }
+    if ($rc -ne 0) {
+        return @{ stage = 'sync'; rc = $rc; detail = "installing the project into the build venv failed" }
+    }
+    $python = Join-Path $venv 'Scripts\python.exe'
+    $rc = Invoke-Streamed -FilePath 'uv' -ArgumentList @('pip', 'install', '--python', $python, $Request.nuitka_requirement, 'zstandard', 'ordered-set')
+    if ($rc -ne 0) {
+        return @{ stage = 'sync'; rc = $rc; detail = "installing $($Request.nuitka_requirement) failed" }
+    }
+
+    $module, $function = $Request.entry_point.Split(':')
+    $launcher = Join-Path $RunDir 'launcher.py'
+    $code = "import sys`nfrom $module import $function`nsys.exit($function())`n"
+    [IO.File]::WriteAllText($launcher, $code, (New-Object System.Text.UTF8Encoding $false))
+    $exeName = $Request.name + '.exe'
+    $buildDir = Join-Path $RunDir 'build'
+    $nuitkaArgs = @('-m', 'nuitka', '--mode=onefile', '--msvc=latest', '--assume-yes-for-downloads', "--output-dir=$buildDir", "--output-filename=$exeName") + @($Request.nuitka_args) + @($launcher)
+    $rc = Invoke-Streamed -FilePath $python -ArgumentList $nuitkaArgs
+    $exe = Join-Path $buildDir $exeName
+    if ($rc -ne 0) {
+        return @{ stage = 'build'; rc = $rc; detail = "nuitka exited $rc" }
+    }
+    if (-not (Test-Path -LiteralPath $exe)) {
+        return @{ stage = 'build'; rc = 1; detail = "nuitka wrote no $exe" }
+    }
+    $rc = Invoke-Streamed -FilePath $exe -ArgumentList @('--version')
+    if ($rc -ne 0) {
+        return @{ stage = 'smoke'; rc = $rc; detail = "$exeName --version exited $rc" }
+    }
+    try {
+        $null = New-Item -ItemType Directory -Force -Path $out
+        Copy-Item -LiteralPath $exe -Destination (Join-Path $out $exeName) -Force
+    } catch {
+        return @{ stage = 'copy'; rc = 1; detail = "copying $exeName to $out failed: $($_.Exception.Message)" }
+    }
+    return @{ stage = 'copy'; rc = 0; detail = '' }
+}
+
 $runDir = $null
 $drive = $null
 try {
@@ -215,7 +292,11 @@ try {
         Write-AgentResult -Stage 'map' -Rc $mapRc -Detail "WNetAddConnection2 $($request.share_unc) as $($request.drive) failed (Win32 error $mapRc)"
     } else {
         $drive = $request.drive
-        $outcome = Invoke-Gate -Request $request -RunDir $runDir
+        if ($request.mode -eq 'build') {
+            $outcome = Invoke-Build -Request $request -RunDir $runDir
+        } else {
+            $outcome = Invoke-Gate -Request $request -RunDir $runDir
+        }
         Write-AgentResult -Stage $outcome.stage -Rc $outcome.rc -Detail $outcome.detail
     }
 } catch {

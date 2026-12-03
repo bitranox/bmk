@@ -23,6 +23,7 @@ from bmk.adapters.stagerunner.windows.gate import (
     AgentRequest,
     AgentResult,
     AgentStage,
+    BuildAgentRequest,
     GateExit,
     RemoteOutcome,
     WindowsTestsAction,
@@ -119,8 +120,14 @@ class _FakeRunner:
     calls: list[_Call] = field(default_factory=list[_Call])
 
     def __call__(
-        self, settings: WindowsSettings, request: AgentRequest, *, password: str, sink: OutputSink
+        self,
+        settings: WindowsSettings,
+        request: AgentRequest | BuildAgentRequest,
+        *,
+        password: str,
+        sink: OutputSink,
     ) -> RemoteOutcome:
+        assert isinstance(request, AgentRequest), "the test gate never sends a build request"
         self.calls.append(_Call(settings, request, password))
         sink.write("remote output line\n")
         return self.outcome
@@ -497,9 +504,24 @@ def test_the_agent_reads_only_fields_the_request_carries() -> None:
     """Python builds the request, PowerShell reads it: a field renamed on one side only reaches the
     agent as a missing property, which ``Set-StrictMode`` turns into a crash on the host."""
     script = AGENT_SCRIPT.read_text(encoding="utf-8")
-    read = set(re.findall(r"\$[Rr]equest\.(\w+)", script))
-    assert read
-    assert read <= set(AgentRequest.model_fields)
+    build = _ps_function(script, "Invoke-Build")
+    rest = script.replace(build, "")
+    read_by_build = set(re.findall(r"\$[Rr]equest\.(\w+)", build))
+    read_by_rest = set(re.findall(r"\$[Rr]equest\.(\w+)", rest))
+    assert read_by_build
+    assert read_by_rest
+    assert read_by_build <= set(BuildAgentRequest.model_fields)
+    # The main block reads the shared fields of whichever request arrived, so they must be in both.
+    assert read_by_rest <= set(AgentRequest.model_fields)
+    shared = set(re.findall(r"\$request\.(\w+)", script[script.index("$runDir = $null") :]))
+    assert shared <= set(AgentRequest.model_fields) & set(BuildAgentRequest.model_fields)
+
+
+def _ps_function(script: str, name: str) -> str:
+    """One PowerShell function of the agent, from its ``function`` line to the next top-level one."""
+    start = script.index(f"function {name} {{")
+    ends = [at for marker in ("\nfunction ", "\n$runDir = $null") if (at := script.find(marker, start + 1)) != -1]
+    return script[start : min(ends)]
 
 
 @pytest.mark.os_agnostic
@@ -530,7 +552,7 @@ def test_the_venv_override_reaches_the_sync_but_not_the_tests() -> None:
     """Left set for pytest, UV_PROJECT_ENVIRONMENT redirects every uv call a test makes on a scratch
     project into the gate's own venv, and an ``--exact`` sync there strips the venv mid-run (bmk's
     own suite lost bmk, hypothesis and rtoml that way). The tests get the venv as make test's do."""
-    script = AGENT_SCRIPT.read_text(encoding="utf-8")
+    script = _ps_function(AGENT_SCRIPT.read_text(encoding="utf-8"), "Invoke-VenvGate")
     set_at = script.index("$env:UV_PROJECT_ENVIRONMENT = $venv")
     sync_at = script.index("-FilePath 'uv'")
     removed_at = script.index("Remove-Item -LiteralPath 'Env:UV_PROJECT_ENVIRONMENT'")
@@ -543,3 +565,12 @@ def test_the_venv_override_reaches_the_sync_but_not_the_tests() -> None:
         "$env:PATH = (Join-Path $venv 'Scripts')",
     ):
         assert removed_at < script.index(pin) < pytest_at
+
+
+@pytest.mark.os_agnostic
+def test_the_build_venv_override_is_gone_before_nuitka_runs() -> None:
+    """A build's sync targets the run's venv; Nuitka and the smoke test must not inherit the override."""
+    build = _ps_function(AGENT_SCRIPT.read_text(encoding="utf-8"), "Invoke-Build")
+    set_at = build.index("$env:UV_PROJECT_ENVIRONMENT = $venv")
+    removed_at = build.index("Remove-Item -LiteralPath 'Env:UV_PROJECT_ENVIRONMENT'")
+    assert set_at < build.index("'sync', '--frozen'") < removed_at < build.index("-FilePath $python")
