@@ -139,9 +139,13 @@ function Invoke-Streamed {
 }
 
 function Initialize-RunEnvironment {
-    param([string]$RunDir)
-    $env:PYTHONDONTWRITEBYTECODE = '1'
-    $env:PYTHONPYCACHEPREFIX = Join-Path $RunDir 'pyc'
+    # Bytecode goes to $PycDir, never beside the source on the share, and IS written: a suite that
+    # starts Python children (a CLI run as python -m pkg) otherwise compiles every import in every
+    # child. Measured on the Windows host: 3.2 s per start against 1.6 s with .pyc, and under load
+    # one project's children ran past their own timeouts. Python checks each .pyc against its
+    # source's mtime and size, so a cache kept between runs never serves stale code.
+    param([string]$RunDir, [string]$PycDir)
+    $env:PYTHONPYCACHEPREFIX = $PycDir
     $env:PYTHONIOENCODING = 'utf-8'
     $env:PYTHONUTF8 = '1'
     $env:COVERAGE_FILE = Join-Path $RunDir '.coverage'
@@ -172,11 +176,18 @@ function Invoke-VenvGate {
     # Everything that reads or writes the run's venv; the caller holds its slot throughout.
     # PowerShell variable names ignore case: $projectDir and $venv below ARE these parameters.
     param($Request, [string]$RunDir, [string]$ProjectDir, [string]$Venv)
-    if ($Request.fresh -and (Test-Path -LiteralPath $venv)) {
-        [Console]::Out.WriteLine("bmk-windows: FRESH - removing $venv")
-        Remove-Item -LiteralPath $venv -Recurse -Force
+    # The bytecode cache sits beside the venv, so it belongs to the slot this run holds and stays
+    # warm for the next run of the checkout; FRESH removes it with the venv.
+    $pycDir = $venv + '.pyc'
+    if ($Request.fresh) {
+        foreach ($stale in @($venv, $pycDir)) {
+            if (Test-Path -LiteralPath $stale) {
+                [Console]::Out.WriteLine("bmk-windows: FRESH - removing $stale")
+                Remove-Item -LiteralPath $stale -Recurse -Force
+            }
+        }
     }
-    Initialize-RunEnvironment -RunDir $RunDir
+    Initialize-RunEnvironment -RunDir $RunDir -PycDir $pycDir
     Set-Location -LiteralPath $projectDir
 
     # UV_PROJECT_ENVIRONMENT is for the sync alone: left set for pytest, every uv call a test
@@ -211,7 +222,7 @@ function Invoke-Build {
     if (-not (Test-Path -LiteralPath (Join-Path $source 'pyproject.toml'))) {
         return @{ stage = 'setup'; rc = 1; detail = "no pyproject.toml at $source on the mapped share" }
     }
-    Initialize-RunEnvironment -RunDir $RunDir
+    Initialize-RunEnvironment -RunDir $RunDir -PycDir (Join-Path $RunDir 'pyc')
     $src = Join-Path $RunDir 'src'
     Copy-Item -LiteralPath $source -Destination $src -Recurse -Force
     Set-Location -LiteralPath $src

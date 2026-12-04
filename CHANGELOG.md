@@ -6,6 +6,15 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Fixed
+
+- The Windows test stage no longer stops Python from writing bytecode. It set
+  `PYTHONDONTWRITEBYTECODE=1` next to a per-run `PYTHONPYCACHEPREFIX`, so every Python child a test
+  started (a CLI run as `python -m pkg`) compiled every module it imports: measured 3.2 s per start
+  against 1.6 s with bytecode, and under load one project's subprocess tests ran past their
+  timeouts. Bytecode now goes to a cache beside the slot's venv (`<venv>.pyc`), kept between runs and
+  removed by `FRESH=1`; nothing is written into the project tree, as before.
+
 ## [3.38.0] - 2026-12-04
 
 ### Added

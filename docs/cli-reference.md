@@ -89,9 +89,10 @@ project's own `-m`) and its xdist decision. The share password is read from `win
 and sent on ssh's stdin only.
 
 Nothing is written into the project tree: the venv lives in `%LOCALAPPDATA%\bmk\venvs\<project>-<hash
-of its share path>` (kept between runs), and bytecode, coverage data and the hypothesis database go to
-a per-run `%LOCALAPPDATA%\bmk\runs\<run-id>` that is deleted at the end (runs older than 24 h are
-swept).
+of its share path>` (kept between runs), its bytecode cache beside it in `<venv>.pyc` (kept too, so a
+Python child a test starts reuses compiled modules instead of compiling every import; `FRESH=1`
+removes it with the venv), and coverage data and the hypothesis database go to a per-run
+`%LOCALAPPDATA%\bmk\runs\<run-id>` that is deleted at the end (runs older than 24 h are swept).
 
 Runs never wait for each other. Two checkouts (two worktrees) have different share paths and so
 different venvs. Runs of ONE checkout at the same time each take the first venv nobody is using -
