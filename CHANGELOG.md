@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [3.38.0] - 2026-12-04
+
 ### Added
 
 - `build-exe` and `release` pass `--include-package-data=<package>` to Nuitka for the top-level
@@ -23,6 +25,15 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   and every `conftest.py` up to the project root), and accepts an allowlist that keeps
   `SYSTEMROOT`. There is no opt-out. Stage children of bmk itself now start from the caller's
   environment too, so a context built from a minimal mapping can no longer start one without it.
+
+### Changed
+
+- The `devops-bmk` skill is now a router `SKILL.md` (about 7.1k tokens on invoke, down from about
+  37k) plus eight reference pages under `skills/devops-bmk/references/`. The must-hold release,
+  push, `MSG=` and bump rules stay in the first 20,000 characters, which a context compaction
+  keeps; the detail moved to the pages unchanged. The skill also documents the `envcheck` stage
+  and the `include-package-data` key.
+- Runtime dependency floors raised: lib_layered_config >=9.0.3 -> >=9.0.4.
 
 ## [3.37.1] - 2026-12-03
 
