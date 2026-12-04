@@ -7,6 +7,7 @@ builder and ``run_argv`` - no part of the scanner is patched.
 
 from __future__ import annotations
 
+import ast
 import re
 import shutil
 import subprocess
@@ -479,6 +480,91 @@ def test_an_untraceable_value_points_at_os_environ(tmp_path: Path) -> None:
     assert finding["kind"] == "unknown"
     assert "cannot see whether `cfg.env`" in str(finding["reason"])
     assert "env={**os.environ, **cfg.env}" in str(finding["remedy"])
+
+
+# (env= expression in a function taking `env` or `cfg`, kind, the exact merge the remedy proposes).
+_MERGE_SHAPES = [
+    pytest.param(
+        "env",
+        "unknown",
+        "env={**os.environ, **env} (if it may be None, keep that case: env=None if env is None else {**os.environ, **env})",
+        id="parameter-itself",
+    ),
+    pytest.param("dict(env)", "unknown", "env={**os.environ, **env}", id="dict-copy-names-the-parameter"),
+    pytest.param("env.copy()", "unknown", "env={**os.environ, **env}", id="copy-method-names-the-parameter"),
+    pytest.param("copy.copy(env)", "unknown", "env={**os.environ, **env}", id="copy-module-names-the-parameter"),
+    pytest.param(
+        "child_environment(env)", "unknown", "env={**os.environ, **child_environment(env)}", id="helper-call-as-is"
+    ),
+    pytest.param(
+        "dict(env) if env is not None else None",
+        "unknown",
+        "env=None if env is None else {**os.environ, **env}",
+        id="guarded-copy",
+    ),
+    pytest.param(
+        "None if env is None else dict(env)",
+        "unknown",
+        "env=None if env is None else {**os.environ, **env}",
+        id="guarded-copy-reversed",
+    ),
+    pytest.param(
+        "dict(env) if cfg is not None else None",
+        "unknown",
+        "env={**os.environ, **(dict(env) if cfg is not None else {})}",
+        id="guard-on-another-name-merges-empty",
+    ),
+    pytest.param("env or None", "unknown", "env={**os.environ, **(env or {})}", id="or-none-merges-empty"),
+    pytest.param("cfg.env", "unknown", "env={**os.environ, **cfg.env}", id="untraced-attribute"),
+    pytest.param("dict(A='1')", "risky", "env={**os.environ, **dict(A='1')}", id="risky-built-dict"),
+]
+
+_SHAPE_MODULE = """\
+import copy
+import subprocess
+
+
+def child_environment(env):
+    return env
+
+
+def spawn(env, cfg):
+    subprocess.run(["x"], env={expression})
+"""
+
+
+def _proposed_lines(remedy: str) -> list[str]:
+    """Every ``env=`` value the remedy offers: the merge, and the None-keeping alternative if any."""
+    tail = re.split(r"merge here: |Start from os\.environ: ", remedy)[-1]
+    tail = tail.removesuffix(".").removesuffix(" or dict(os.environ, ...)")
+    merge, _, alternative = tail.partition(" (if it may be None, keep that case: ")
+    lines = [merge, alternative.removesuffix(")")] if alternative else [merge]
+    return [line.removeprefix("env=") for line in lines]
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(("expression", "kind", "merge"), _MERGE_SHAPES)
+def test_the_remedy_proposes_a_merge_fitting_the_expression_shape(
+    tmp_path: Path, expression: str, kind: str, merge: str
+) -> None:
+    finding = _finding_for(tmp_path, _SHAPE_MODULE.format(expression=expression))
+
+    assert finding["kind"] == kind
+    remedy = str(finding["remedy"])
+    assert merge in remedy
+    assert remedy.count("is None") == merge.count("is None")
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(("expression", "kind", "merge"), _MERGE_SHAPES)
+def test_every_line_a_remedy_proposes_is_valid_python(tmp_path: Path, expression: str, kind: str, merge: str) -> None:
+    del kind, merge
+    finding = _finding_for(tmp_path, _SHAPE_MODULE.format(expression=expression))
+
+    proposed = _proposed_lines(str(finding["remedy"]))
+    assert proposed
+    for line in proposed:
+        ast.parse(line, mode="eval")
 
 
 def _run_helper(project: Path, *args: str) -> subprocess.CompletedProcess[str]:

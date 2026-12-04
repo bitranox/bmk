@@ -35,6 +35,7 @@ from pathlib import Path
 
 import orjson
 
+from bmk.adapters.stagerunner.helpers._envmerge import merge_line
 from bmk.adapters.stagerunner.helpers._envscan import Cause, EnvSite, Origin, SourceIndex, Verdict, scan_file
 from bmk.adapters.stagerunner.helpers._project_files import find_project_files, iter_project_files
 from bmk.domain.enums import ToolOutputFormat
@@ -165,7 +166,7 @@ def describe(site: EnvSite, root: Path) -> tuple[str, str]:
     reason = f"the check cannot see whether {source} keeps the caller's environment."
     remedy = (
         "Build it from os.environ where it is created ({**os.environ, ...}) so the check can follow it, "
-        f"or merge here: env={{**os.environ, **{site.expression}}}."
+        f"or merge here: {merge_line(site.expression, keep_none=False)}."
     )
     return reason, remedy
 
@@ -189,7 +190,7 @@ def _risky_text(site: EnvSite, root: Path) -> tuple[str, str]:
             "{**os.environ, <the same keys>} (keep `import os`)."
         )
     else:
-        remedy = f"Start from os.environ: env={{**os.environ, **{site.expression}}} or dict(os.environ, ...)."
+        remedy = f"Start from os.environ: {merge_line(site.expression, keep_none=False)} or dict(os.environ, ...)."
     return reason, remedy
 
 
@@ -212,8 +213,7 @@ def _parameter_text(site: EnvSite) -> tuple[str, str]:
     remedy = (
         "The check follows same-module callers and pytest fixtures, so either make every caller in this module "
         "pass an environment built from os.environ ({**os.environ, ...}), or merge here: "
-        f"env={{**os.environ, **{site.expression}}} (if it may be None, keep that case: "
-        f"env=None if {site.expression} is None else {{**os.environ, **{site.expression}}})."
+        f"{merge_line(site.expression, keep_none=True)}."
     )
     return reason, remedy
 
