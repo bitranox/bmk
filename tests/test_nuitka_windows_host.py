@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 import rtoml
-from nuitka_e2e_project import ENTRY_POINT, NAME, write_hello_project
+from nuitka_e2e_project import ENTRY_POINT, NAME, planned_nuitka_args, write_hello_project
 
 from bmk.adapters.stagerunner.nuitka.settings import NuitkaSettings
 from bmk.adapters.stagerunner.nuitka.source import stage_source
@@ -68,6 +68,7 @@ def test_a_console_script_is_built_into_a_windows_executable_and_copied_back() -
             name=NAME,
             entry_point=ENTRY_POINT,
             run_id=work.name,
+            nuitka_args=planned_nuitka_args(project),
         )
 
         result = build_windows(

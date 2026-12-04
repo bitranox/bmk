@@ -44,6 +44,17 @@ def test_the_table_reads_targets_entry_and_extra_arguments() -> None:
     assert project.entry == "mytool-admin"
     assert project.entry_point == "mytool.admin:run"
     assert project.nuitka_args == ("--include-package-data=mytool",)
+    assert project.include_package_data is True
+
+
+@pytest.mark.os_agnostic
+def test_include_package_data_reads_an_explicit_false() -> None:
+    project = load_nuitka_project(
+        {"nuitka": {"targets": ["windows-x86_64"], "include-package-data": False}}, scripts=_SCRIPTS
+    )
+
+    assert project is not None
+    assert project.include_package_data is False
 
 
 @pytest.mark.os_agnostic
@@ -69,6 +80,8 @@ def test_without_an_entry_the_first_console_script_is_built() -> None:
         ({"targets": ["windows-x86_64"], "nuitka-args": ["--output-dir=x"]}, _SCRIPTS, "--output-dir"),
         ({"targets": ["windows-x86_64"], "nuitka-args": ["--mode=standalone"]}, _SCRIPTS, "--mode"),
         ({"targets": ["windows-x86_64"], "target": ["linux-x86_64-debian"]}, _SCRIPTS, "target"),
+        ({"targets": ["windows-x86_64"], "include-package-data": "no"}, _SCRIPTS, "include-package-data"),
+        ({"targets": ["windows-x86_64"], "include-package-data": 0}, _SCRIPTS, "include-package-data"),
     ],
     ids=[
         "empty-targets",
@@ -82,6 +95,8 @@ def test_without_an_entry_the_first_console_script_is_built() -> None:
         "args-own-output-dir",
         "args-own-mode",
         "misspelt-key",
+        "package-data-a-string",
+        "package-data-a-number",
     ],
 )
 def test_a_bad_table_is_refused_naming_the_table_and_the_reason(

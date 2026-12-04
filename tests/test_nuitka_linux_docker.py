@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from nuitka_e2e_project import ENTRY_POINT, GREETING, NAME, write_hello_project
+from nuitka_e2e_project import ENTRY_POINT, GREETING, NAME, planned_nuitka_args, write_hello_project
 
 from bmk.adapters.stagerunner.nuitka.linux import LinuxBuildRequest, build_linux, docker_run
 from bmk.adapters.stagerunner.nuitka.settings import NuitkaSettings
@@ -40,14 +40,16 @@ def _owner() -> str:
 def test_a_console_script_is_built_into_a_working_onefile_binary(tmp_path: Path, target: str, glibc: str) -> None:
     uv = shutil.which("uv")
     assert uv is not None
+    project = write_hello_project(tmp_path / "proj")
     request = LinuxBuildRequest(
         target=ExeTarget.parse(target),
-        project_dir=write_hello_project(tmp_path / "proj"),
+        project_dir=project,
         out_dir=tmp_path / "out",
         name=NAME,
         entry_point=ENTRY_POINT,
         container=f"bmk-nuitka-it-{os.getpid()}",
         owner=_owner(),
+        nuitka_args=planned_nuitka_args(project),
     )
     sink = CapturingSink()
 

@@ -49,8 +49,61 @@ def test_the_table_decides_targets_entry_and_extra_arguments() -> None:
     )
 
     assert plan.targets == _targets("windows-x86_64", "linux-x86_64-manylinux")
-    assert (plan.entry, plan.entry_point, plan.nuitka_args) == ("mytool-admin", "mytool.admin:main", ("--lto=no",))
+    assert (plan.entry, plan.entry_point) == ("mytool-admin", "mytool.admin:main")
+    assert plan.nuitka_args == ("--include-package-data=mytool", "--lto=no")
     assert (plan.version, plan.dirty) == ("1.2.3", False)
+
+
+@pytest.mark.os_agnostic
+def test_the_entry_package_s_data_files_are_included_by_default() -> None:
+    plan = plan_build(
+        _config(table={"targets": ["windows-x86_64"]}),
+        requested=(),
+        entry="",
+        dirty=False,
+        settings=NuitkaSettings(),
+        paths=_ALL_PATHS,
+    )
+
+    assert plan.nuitka_args == ("--include-package-data=mytool",)
+
+
+@pytest.mark.os_agnostic
+def test_include_package_data_false_leaves_the_package_data_out() -> None:
+    table = {"targets": ["windows-x86_64"], "include-package-data": False, "nuitka-args": ["--lto=no"]}
+
+    plan = plan_build(
+        _config(table=table), requested=(), entry="", dirty=False, settings=NuitkaSettings(), paths=_ALL_PATHS
+    )
+
+    assert plan.nuitka_args == ("--lto=no",)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    "own",
+    ["--include-package-data=mytool", "--include-package-data=mytool:*.toml"],
+    ids=["whole-package", "with-pattern"],
+)
+def test_a_project_that_names_its_package_data_itself_gets_no_second_flag(own: str) -> None:
+    table = {"targets": ["windows-x86_64"], "nuitka-args": [own]}
+
+    plan = plan_build(
+        _config(table=table), requested=(), entry="", dirty=False, settings=NuitkaSettings(), paths=_ALL_PATHS
+    )
+
+    assert plan.nuitka_args == (own,)
+
+
+@pytest.mark.os_agnostic
+def test_another_package_s_data_flag_does_not_replace_the_entry_package_s() -> None:
+    table = {"targets": ["windows-x86_64"], "nuitka-args": ["--include-package-data=mytoolkit"]}
+
+    plan = plan_build(
+        _config(table=table), requested=(), entry="", dirty=False, settings=NuitkaSettings(), paths=_ALL_PATHS
+    )
+
+    assert plan.nuitka_args == ("--include-package-data=mytool", "--include-package-data=mytoolkit")
 
 
 @pytest.mark.os_agnostic
@@ -76,7 +129,8 @@ def test_a_project_without_the_table_builds_a_requested_target_from_its_first_sc
         _config(), requested=("windows-x86_64",), entry="", dirty=False, settings=NuitkaSettings(), paths=_ALL_PATHS
     )
 
-    assert (plan.entry, plan.entry_point, plan.nuitka_args) == ("mytool", "mytool.cli:main", ())
+    assert (plan.entry, plan.entry_point) == ("mytool", "mytool.cli:main")
+    assert plan.nuitka_args == ("--include-package-data=mytool",)
 
 
 @pytest.mark.os_agnostic

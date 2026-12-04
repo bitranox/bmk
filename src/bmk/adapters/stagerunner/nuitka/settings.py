@@ -21,7 +21,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Annotated, Any, cast
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, ValidationError, field_validator
 
 from bmk.domain.errors import ConfigurationError, RefusalError
 from bmk.domain.exe_target import ExeTarget
@@ -63,6 +63,7 @@ class _ProjectTable(BaseModel):
     targets: Annotated[tuple[ExeTarget, ...], BeforeValidator(_target_list), Field(min_length=1)]
     entry: str = ""
     nuitka_args: tuple[str, ...] = Field(default=(), alias="nuitka-args")
+    include_package_data: StrictBool = Field(default=True, alias="include-package-data")
 
     @field_validator("targets", mode="after")
     @classmethod
@@ -94,6 +95,7 @@ class NuitkaProject(BaseModel):
         entry: The console script the executable runs (a ``[project.scripts]`` name).
         entry_point: That script's ``module:function``.
         nuitka_args: Extra Nuitka arguments, passed through verbatim.
+        include_package_data: Whether bmk adds the entry package's data files to the build.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -102,6 +104,7 @@ class NuitkaProject(BaseModel):
     entry: str
     entry_point: str
     nuitka_args: tuple[str, ...] = ()
+    include_package_data: bool = True
 
 
 class NuitkaSettings(BaseModel):
@@ -182,7 +185,13 @@ def load_nuitka_project(tool_bmk: Mapping[str, Any], *, scripts: Mapping[str, st
         problems = "; ".join(_problem("tool.bmk.nuitka", item) for item in exc.errors(include_url=False))
         raise ConfigurationError(f"{_TABLE}: {problems}") from None
     entry, entry_point = resolve_entry(table.entry, scripts=scripts, where=_TABLE)
-    return NuitkaProject(targets=table.targets, entry=entry, entry_point=entry_point, nuitka_args=table.nuitka_args)
+    return NuitkaProject(
+        targets=table.targets,
+        entry=entry,
+        entry_point=entry_point,
+        nuitka_args=table.nuitka_args,
+        include_package_data=table.include_package_data,
+    )
 
 
 def resolve_entry(entry: str, *, scripts: Mapping[str, str], where: str = "--entry") -> tuple[str, str]:

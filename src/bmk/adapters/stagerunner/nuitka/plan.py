@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 __all__ = ["BuildPaths", "BuildPlan", "plan_build"]
 
 _PYTHON_CLASSIFIER = "Programming Language :: Python :: "
+_PACKAGE_DATA = "--include-package-data="
 
 
 class BuildPaths(NamedTuple):
@@ -55,7 +56,8 @@ class BuildPlan(NamedTuple):
         entry_point: That script's ``module:function``.
         version: The project's version.
         dirty: The working tree has uncommitted changes, so the assets carry ``+dirty``.
-        nuitka_args: Extra Nuitka arguments from the project's table.
+        nuitka_args: The Nuitka arguments beyond bmk's fixed ones: the entry package's data flag
+            (unless the table turns it off or names it itself), then the table's own arguments.
     """
 
     targets: tuple[ExeTarget, ...]
@@ -108,14 +110,40 @@ def plan_build(
         name, entry_point = table.entry, table.entry_point
     require_build_python(_declared_minors(config.project.classifiers), python=settings.python)
     _require_build_paths(targets, paths)
+    own_args = table.nuitka_args if table else ()
+    with_data = table.include_package_data if table else True
     return BuildPlan(
         targets=targets,
         entry=name,
         entry_point=entry_point,
         version=version,
         dirty=dirty,
-        nuitka_args=table.nuitka_args if table else (),
+        nuitka_args=_package_data_args(entry_point, own_args) + own_args if with_data else own_args,
     )
+
+
+def _package_data_args(entry_point: str, own_args: tuple[str, ...]) -> tuple[str, ...]:
+    """The flag that ships the entry package's data files, unless the project names that package itself.
+
+    Nuitka compiles only Python modules into an executable; a package that reads its own data
+    files at run time (every bitranox CLI reads ``defaultconfig.toml``) dies on start without this
+    flag, while the compile itself succeeds. A project flag for the same package, with or without
+    a ``:pattern``, is the project's own choice and replaces bmk's.
+
+    Examples:
+        >>> _package_data_args("mytool.cli:main", ())
+        ('--include-package-data=mytool',)
+        >>> _package_data_args("mytool.cli:main", ("--include-package-data=mytool:*.toml",))
+        ()
+        >>> _package_data_args("mytool.cli:main", ("--include-package-data=mytoolkit",))
+        ('--include-package-data=mytool',)
+    """
+    package = entry_point.split(":", 1)[0].split(".", 1)[0]
+    flag = f"{_PACKAGE_DATA}{package}"
+    for arg in own_args:
+        if arg == flag or arg.startswith(f"{flag}:"):
+            return ()
+    return (flag,)
 
 
 def _requested_targets(names: tuple[str, ...]) -> tuple[ExeTarget, ...]:

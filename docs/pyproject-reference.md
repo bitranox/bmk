@@ -311,14 +311,16 @@ targets = [
     "linux-x86_64-debian",      # the newest Debian stable's glibc
 ]
 entry = "mytool"                # optional: a [project.scripts] name; default the first one
-nuitka-args = ["--include-package-data=mytool"]   # optional, passed to Nuitka as written
+nuitka-args = ["--lto=no"]      # optional, passed to Nuitka as written
+include-package-data = true     # optional: ship the entry package's data files (the default)
 ```
 
-| Key           | Default                             | Meaning                                                                                                                                                                                                                             |
-|---------------|-------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `targets`     | required, at least one              | Target names, each once: `windows-x86_64`, `linux-x86_64-manylinux`, `linux-x86_64-manylinux_2_<N>`, `linux-x86_64-debian`, `linux-x86_64-debian-<codename>`. An `aarch64` target is accepted here and refused when it would build. |
-| `entry`       | the first `[project.scripts]` entry | The console script the executable runs. Its value must be `module:function` (no extras, no attribute after the colon).                                                                                                              |
-| `nuitka-args` | none                                | Extra Nuitka arguments. `--mode`, `--onefile`, `--standalone`, `--output-dir` and `--output-filename` are refused: bmk sets them.                                                                                                   |
+| Key | Default | Meaning |
+|---|---|---|
+| `targets` | required, at least one | Target names, each once: `windows-x86_64`, `linux-x86_64-manylinux`, `linux-x86_64-manylinux_2_<N>`, `linux-x86_64-debian`, `linux-x86_64-debian-<codename>`. An `aarch64` target is accepted here and refused when it would build. |
+| `entry` | the first `[project.scripts]` entry | The console script the executable runs. Its value must be `module:function` (no extras, no attribute after the colon). |
+| `nuitka-args` | none | Extra Nuitka arguments. `--mode`, `--onefile`, `--standalone`, `--output-dir` and `--output-filename` are refused: bmk sets them. |
+| `include-package-data` | `true` | bmk passes `--include-package-data=<package>` for the top-level package of the entry point, so a package that reads its own data files at run time (a `defaultconfig.toml`) works compiled. `false` leaves it out; a `nuitka-args` entry for that package, with or without a `:pattern`, replaces bmk's. |
 
 Unlike the rest of this page, this table is strict: an unknown or misspelt key, a malformed value
 or an unknown target is refused (`bmk build-exe` exits 78, `make release` stops before it pushes)

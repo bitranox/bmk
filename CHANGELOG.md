@@ -6,6 +6,14 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Added
+
+- `build-exe` and `release` pass `--include-package-data=<package>` to Nuitka for the top-level
+  package of the entry point, so a CLI that reads its own data files (a `defaultconfig.toml`)
+  runs compiled; before, the compile succeeded and the binary died on start unless the project
+  added the flag itself. `[tool.bmk.nuitka] include-package-data = false` turns it off, and a
+  `nuitka-args` entry for the same package replaces bmk's.
+
 ## [3.37.1] - 2026-12-03
 
 ### Fixed
