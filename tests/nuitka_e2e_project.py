@@ -47,17 +47,20 @@ targets = ["linux-x86_64-manylinux", "windows-x86_64"]
 """
 
 # The greeting is a package data file, as a bitranox CLI reads its defaultconfig.toml: the binary
-# prints it only when bmk shipped the package's data files (its default --include-package-data).
+# finds it only when bmk shipped the package's data files (its default --include-package-data).
+# It is read before ``--version`` is answered, so the builders' own ``--version`` smoke test fails
+# on a binary without it: the Windows test sees only that smoke test, never the plain run.
 _CLI = f"""\
 import sys
 from pathlib import Path
 
 
 def main() -> int:
+    greeting = Path(__file__).with_name("greeting.txt").read_text(encoding="utf-8").strip()
     if sys.argv[1:] == ["--version"]:
         print("{NAME} 0.1.0")
         return 0
-    print(Path(__file__).with_name("greeting.txt").read_text(encoding="utf-8").strip())
+    print(greeting)
     return 0
 """
 
