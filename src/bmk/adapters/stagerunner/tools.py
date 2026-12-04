@@ -5,7 +5,7 @@ flags the shell stages used. Every stage runs as a subprocess (ToolAction), so
 each stage's output streams to its own per-stage sink - parallel order-40 stages
 never share ``sys.stdout``, sidestepping in-process capture thread-safety issues.
 
-The three ``.py`` helper stages (coverage/pytest, shellcheck, PSScriptAnalyzer)
+The ``.py`` helper stages (coverage/pytest, shellcheck, PSScriptAnalyzer, envcheck)
 are invoked as subprocesses of the makescripts scripts, matching the shell.
 """
 
@@ -189,6 +189,14 @@ def coverage_run_argv(ctx: StageContext) -> list[str]:
 
 def shellcheck_argv(ctx: StageContext) -> list[str]:
     argv = [ctx.python_cmd, _helper("_shellcheck.py"), "--project-dir", str(ctx.project_dir)]
+    if _is_json(ctx):
+        argv += ["--output-format", "json"]
+    return [*argv, *ctx.args]
+
+
+def envcheck_argv(ctx: StageContext) -> list[str]:
+    """Refuse ``subprocess`` / ``asyncio`` calls whose ``env=`` drops the caller's environment (``_envcheck.py``)."""
+    argv = [ctx.python_cmd, _helper("_envcheck.py"), "--project-dir", str(ctx.project_dir)]
     if _is_json(ctx):
         argv += ["--output-format", "json"]
     return [*argv, *ctx.args]

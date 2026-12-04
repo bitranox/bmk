@@ -353,6 +353,15 @@ class _CoverageRun:
     plugins: PytestPlugins
 
 
+def _child_env(run: _CoverageRun) -> dict[str, str]:
+    """The environment each coverage step's child runs under: the caller's, with the run's settings on top.
+
+    Merged at the spawn rather than trusting ``run.env`` to hold the caller's environment, so a run
+    built from a minimal mapping still starts a child that keeps ``SystemRoot`` on Windows.
+    """
+    return {**os.environ, **run.env}
+
+
 def _announce(line: str, *, quiet: bool) -> None:
     """Print a progress line to stdout unless quiet.
 
@@ -518,7 +527,7 @@ def _run_pytest_under_coverage(run: _CoverageRun, *, include_integration: bool) 
     _announce(command.display, quiet=run.quiet)
     result = subprocess.run(
         command.argv,
-        env=run.env,
+        env=_child_env(run),
         cwd=run.project_dir,
         check=False,
     )
@@ -542,13 +551,13 @@ def _run_coverage_report(run: _CoverageRun) -> int:
     _announce(f"[coverage] python -m coverage report -m --fail-under={fail_under}", quiet=run.quiet)
     argv = [run.python, "-m", "coverage", "report", "-m", f"--fail-under={fail_under}"]
     if not run.quiet:
-        result = subprocess.run(argv, env=run.env, cwd=run.project_dir, check=False)
+        result = subprocess.run(argv, env=_child_env(run), cwd=run.project_dir, check=False)
     else:
         # Captured, not discarded: a passing report is noise in quiet mode, but a failing one is
         # the only place that names the lines the floor is missing.
         result = subprocess.run(
             argv,
-            env=run.env,
+            env=_child_env(run),
             cwd=run.project_dir,
             check=False,
             capture_output=True,
@@ -577,7 +586,7 @@ def _write_coverage_xml(run: _CoverageRun) -> None:
     _announce(f"[coverage] python -m coverage xml -o {report_file}", quiet=run.quiet)
     result = subprocess.run(
         [run.python, "-m", "coverage", "xml", "-o", report_file],
-        env=run.env,
+        env=_child_env(run),
         cwd=run.project_dir,
         check=False,
     )

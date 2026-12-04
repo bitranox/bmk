@@ -181,6 +181,9 @@ def build_context(
         package_name=package_name,
         env=env,
         show_warnings=show_warnings,
+        # What the pinning removed from the caller's environment, so a child built on top of it
+        # (actions._child_env) drops the same names.
+        env_unset=frozenset(os.environ.keys() - env.keys()),
         supply_chain=supply_chain if supply_chain is not None else SupplyChainSettings(),
         venv_provisioning=venv_provisioning,
         windows=windows if windows is not None else WindowsConfig(),

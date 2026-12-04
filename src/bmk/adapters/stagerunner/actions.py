@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -48,6 +49,20 @@ def _resolve_executable(argv: Sequence[str], env: Mapping[str, str]) -> list[str
     return resolved
 
 
+def _child_env(ctx: StageContext) -> dict[str, str]:
+    """The environment a stage's child runs under: the caller's, with the stage's settings on top.
+
+    Built from ``os.environ`` rather than from ``ctx.env`` alone, so a context whose ``env`` lacks
+    the caller's variables (a test's minimal mapping) still starts a child that keeps ``SystemRoot``
+    on Windows. The names the context deliberately removed (``ctx.env_unset``) stay removed, unless
+    a later stage put them back into ``ctx.env`` (pip-audit's own ``PIPAPI_PYTHON_LOCATION``).
+    """
+    env = {**os.environ, **ctx.env}
+    for name in ctx.env_unset - ctx.env.keys():
+        env.pop(name, None)
+    return env
+
+
 def run_argv(argv: Sequence[str], ctx: StageContext, sink: OutputSink) -> int:
     """Run ``argv`` in the project dir, stream combined output to ``sink``.
 
@@ -62,10 +77,11 @@ def run_argv(argv: Sequence[str], ctx: StageContext, sink: OutputSink) -> int:
     ``text=True`` decodes strictly, so a tool emitting a single undecodable byte raises
     ``UnicodeDecodeError`` here and would orphan the whole tool run (verified).
     """
+    env = _child_env(ctx)
     proc = subprocess.Popen(  # noqa: S603 - argv list, never shell=True
-        _resolve_executable(argv, ctx.env),
+        _resolve_executable(argv, env),
         cwd=ctx.project_dir,
-        env=dict(ctx.env),
+        env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,

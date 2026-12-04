@@ -29,7 +29,11 @@ class StageContext:
     """Everything a stage action needs to run, resolved once per pipeline.
 
     ``env`` is the fully-built environment mapping (project dir, venv pinning,
-    output format) passed to any subprocess a stage spawns. ``venv_provisioning`` is what
+    output format) passed to any subprocess a stage spawns, on top of the caller's own
+    environment; ``env_unset`` names the caller's variables the child must NOT inherit
+    (``VIRTUAL_ENV`` when the project has no venv). A child never starts from ``env`` alone:
+    a mapping built without the caller's environment lacks ``SystemRoot`` on Windows, and the
+    child then dies before it runs. ``venv_provisioning`` is what
     provisioning the project venv did before the pipeline started. ``windows`` is bmk's
     ``[windows]`` section, read by the CLI dispatcher for the Windows test gate and the Windows
     executable build. ``nuitka`` is bmk's raw ``[nuitka]`` section, validated only by the release
@@ -43,6 +47,7 @@ class StageContext:
     package_name: str
     env: Mapping[str, str]
     show_warnings: bool
+    env_unset: frozenset[str] = frozenset()
     supply_chain: SupplyChainSettings = field(default_factory=SupplyChainSettings)
     venv_provisioning: VenvProvisioning = VenvProvisioning.NOT_ATTEMPTED
     windows: WindowsConfig = field(default_factory=WindowsConfig)

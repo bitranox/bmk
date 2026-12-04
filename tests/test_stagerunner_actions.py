@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -195,3 +196,34 @@ def test_pip_audit_action_does_not_retry_real_findings(tmp_path: Path, monkeypat
     rc = action(_ctx(tmp_path), CapturingSink())  # resolves to python_cmd, which exists
     assert rc == 1
     assert audits == 1  # no retry
+
+
+def _print_env_child(ctx: StageContext, *names: str) -> str:
+    code = "import os, sys; print([os.environ.get(n) for n in sys.argv[1:]])"
+    sink = CapturingSink()
+    assert run_argv([sys.executable, "-c", code, *names], ctx, sink) == 0
+    return sink.getvalue().strip()
+
+
+def test_a_stage_child_keeps_the_callers_environment_under_a_minimal_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A context built from a mapping without the caller's variables (a test's minimal env)
+    # used to start a child with ONLY that mapping - on Windows, without SystemRoot, a child
+    # that dies before it runs. The child now starts from the caller's environment.
+    monkeypatch.setenv("BMK_ENVCHECK_CALLER", "kept")
+    ctx = replace(_ctx(tmp_path), env={"BMK_ENVCHECK_STAGE": "set"})
+    assert _print_env_child(ctx, "BMK_ENVCHECK_CALLER", "BMK_ENVCHECK_STAGE") == "['kept', 'set']"
+
+
+def test_a_stage_child_drops_what_the_context_removed_unless_a_stage_set_it_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("BMK_ENVCHECK_DROPPED", "foreign")
+    monkeypatch.setenv("BMK_ENVCHECK_RESET", "foreign")
+    ctx = replace(
+        _ctx(tmp_path),
+        env={"BMK_ENVCHECK_RESET": "own"},
+        env_unset=frozenset({"BMK_ENVCHECK_DROPPED", "BMK_ENVCHECK_RESET"}),
+    )
+    assert _print_env_child(ctx, "BMK_ENVCHECK_DROPPED", "BMK_ENVCHECK_RESET") == "[None, 'own']"

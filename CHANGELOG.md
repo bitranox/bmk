@@ -13,6 +13,16 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   runs compiled; before, the compile succeeded and the binary died on start unless the project
   added the flag itself. `[tool.bmk.nuitka] include-package-data = false` turns it off, and a
   `nuitka-args` entry for the same package replaces bmk's.
+- `make test` gains an `envcheck` stage: it fails on every `subprocess.run` / `Popen` / `call` /
+  `check_call` / `check_output` and `asyncio.create_subprocess_exec` / `_shell` call whose `env=`
+  may not hold the caller's environment. On Windows a child started without `SystemRoot` dies
+  before it runs (WinError 10106 on importing asyncio, or Python's "failed to get random
+  numbers"). A dict built from scratch fails, and so does a value the check cannot follow; each
+  finding names the rewrite (`env={**os.environ, ...}`). The check follows local assignments,
+  closures, module constants, same-module helpers and callers, and pytest fixtures (the same file
+  and every `conftest.py` up to the project root), and accepts an allowlist that keeps
+  `SYSTEMROOT`. There is no opt-out. Stage children of bmk itself now start from the caller's
+  environment too, so a context built from a minimal mapping can no longer start one without it.
 
 ## [3.37.1] - 2026-12-03
 

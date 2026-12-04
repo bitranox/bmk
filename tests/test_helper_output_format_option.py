@@ -18,8 +18,9 @@ HELPERS = [
     "bmk.adapters.stagerunner.helpers._coverage",
     "bmk.adapters.stagerunner.helpers._shellcheck",
     "bmk.adapters.stagerunner.helpers._psscriptanalyzer",
+    "bmk.adapters.stagerunner.helpers._envcheck",
 ]
-HELPER_IDS = ["coverage", "shellcheck", "psscriptanalyzer"]
+HELPER_IDS = ["coverage", "shellcheck", "psscriptanalyzer", "envcheck"]
 
 
 def _run_helper(module: str, *args: str) -> subprocess.CompletedProcess[str]:

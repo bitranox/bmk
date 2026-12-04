@@ -21,6 +21,7 @@ that already passes ``-n`` or ``--dist`` keeps its own choice.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import tempfile
 from enum import Enum
@@ -312,7 +313,9 @@ def probe_parallel(python: str, *, env: Mapping[str, str], cwd: Path) -> PytestP
             subprocess.run(  # argv list, the project's own interpreter
                 [python, "-c", _PROBE, str(answer)],
                 cwd=cwd,
-                env=dict(env),
+                # The caller's environment under the run's settings: a mapping built without it
+                # would start the interpreter on Windows with no SystemRoot, and it dies at once.
+                env={**os.environ, **env},
                 capture_output=True,
                 check=False,
                 timeout=_PROBE_TIMEOUT_S,

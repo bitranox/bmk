@@ -62,6 +62,17 @@ def test_build_context_prepends_tool_bin_to_path(tmp_path: Path) -> None:
     assert ctx.env["PATH"].split(os.pathsep)[0] == str(Path(sys.executable).parent)
 
 
+def test_build_context_records_the_callers_variables_it_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # No project venv: the caller's VIRTUAL_ENV is dropped, and the context names it so a child
+    # started on top of the caller's environment (actions._child_env) drops it too.
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path / "foreign-venv"))
+    ctx = build_context(tmp_path, (), command_prefix="test", output_format=ToolOutputFormat.JSON, show_warnings=True)
+    assert "VIRTUAL_ENV" not in ctx.env
+    assert ctx.env_unset == {"VIRTUAL_ENV"}
+
+
 def test_build_context_pins_pip_audit_to_bmk_interpreter_when_no_venv(tmp_path: Path) -> None:
     # No project .venv: pin pip-audit at bmk's own interpreter. Its env (a
     # `uv tool install --with .` tool venv) holds bmk plus the project's full

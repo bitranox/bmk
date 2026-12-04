@@ -167,6 +167,7 @@ _TEST_PIPELINE: tuple[Stage, ...] = (
     Stage("ruff_lint", 40, ToolAction(tools.ruff_lint_argv)),
     Stage("psscriptanalyzer", 40, ToolAction(tools.psscriptanalyzer_argv)),
     Stage("shellcheck", 40, ToolAction(tools.shellcheck_argv)),
+    Stage("envcheck", 40, ToolAction(tools.envcheck_argv)),
     Stage("windows_tests", 50, WindowsTestsAction(runner=SshRemoteRunner())),
 )
 

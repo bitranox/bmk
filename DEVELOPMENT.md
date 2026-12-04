@@ -166,13 +166,14 @@ BMK_NO_VENV_SYNC=1 make test # use the current environment; skip venv provisioni
 `make test` is the single local gate. Note it **writes to your working tree before checking it** -
 the pipeline (`stagerunner/registry.py`) is ordered:
 
-| Order | Stage                                                                                                                       | Mutates? |
-|-------|-----------------------------------------------------------------------------------------------------------------------------|----------|
-| 10    | `update_deps` (delegates to the `deps_update` pipeline)                                                                     | yes      |
-| 20    | `ruff_format_apply`                                                                                                         | yes      |
-| 30    | `ruff_fix_apply`                                                                                                            | yes      |
-| 40    | `bandit`, `lint_imports`, `pip_audit`, `pyright`, `pytest`, `ruff_format_check`, `ruff_lint`, `psscriptanalyzer` (parallel) | no       |
-| 60    | `shellcheck`                                                                                                                | no       |
+| Order | Stage                                                                                                                                                 | Mutates? |
+|-------|-------------------------------------------------------------------------------------------------------------------------------------------------------|----------|
+| 10    | `update_deps` (delegates to the `deps_update` pipeline)                                                                                               | yes      |
+| 15    | `uv_lock` (`uv lock --check`)                                                                                                                         | no       |
+| 20    | `ruff_format_apply`                                                                                                                                   | yes      |
+| 30    | `ruff_fix_apply`                                                                                                                                      | yes      |
+| 40    | `bandit`, `lint_imports`, `pip_audit`, `pyright`, `pytest`, `ruff_format_check`, `ruff_lint`, `psscriptanalyzer`, `shellcheck`, `envcheck` (parallel) | no       |
+| 50    | `windows_tests` (only when `[tool.ci].os` lists a `windows-*` runner)                                                                                 | no       |
 
 So a `make test` run can leave your files reformatted and auto-fixed, and your `pyproject.toml`
 dependency floors bumped, even when it passes. Stages sharing an order run in parallel; the run

@@ -41,6 +41,17 @@ pytestmark = pytest.mark.skipif(
     reason="runs the template under GNU make with POSIX shell stubs",
 )
 
+# The only caller variables the stubs' environment keeps: what a process needs to start on Windows,
+# where one without SYSTEMROOT dies before it runs. Everything else stays out, so make and the stubs
+# see exactly the variables each test sets.
+_START_VARS = ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT")
+
+
+def _isolated_env(**variables: str) -> dict[str, str]:
+    """An environment holding only ``variables`` plus the caller's start-up variables."""
+    return {**{name: os.environ[name] for name in _START_VARS if name in os.environ}, **variables}
+
+
 _STUB_UV = """#!/bin/sh
 printf '%s\\n' "$*" >> "$STUB_LOG"
 case "$*" in
@@ -84,13 +95,13 @@ def _ensure_bmk(tmp_path: Path, project: Path, **rcs: int) -> tuple[subprocess.C
     _write_exec(stub_root / "path" / "uv", _STUB_UV)
     _write_exec(stub_root / "tools" / "bmk" / "bin" / "python", _STUB_PYTHON)
     log = stub_root / "calls.log"
-    env = {
-        "PATH": os.pathsep.join([str(stub_root / "path"), "/usr/bin", "/bin"]),
-        "HOME": str(tmp_path),
-        "STUB_ROOT": str(stub_root),
-        "STUB_LOG": str(log),
+    env = _isolated_env(
+        PATH=os.pathsep.join([str(stub_root / "path"), "/usr/bin", "/bin"]),
+        HOME=str(tmp_path),
+        STUB_ROOT=str(stub_root),
+        STUB_LOG=str(log),
         **{f"STUB_{name.upper()}": str(rc) for name, rc in rcs.items()},
-    }
+    )
     proc = subprocess.run(
         ["make", "--no-print-directory", "_ensure_bmk"],
         cwd=project,
@@ -227,7 +238,7 @@ def _help_lines(project: Path, *extra: str) -> list[str]:
     proc = subprocess.run(
         ["make", "--no-print-directory", *files, "help"],
         cwd=project,
-        env={"PATH": os.pathsep.join(["/usr/bin", "/bin"]), "HOME": str(project)},
+        env=_isolated_env(PATH=os.pathsep.join(["/usr/bin", "/bin"]), HOME=str(project)),
         capture_output=True,
         text=True,
         encoding="utf-8",

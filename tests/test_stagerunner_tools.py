@@ -236,6 +236,15 @@ def test_shellcheck_and_pssa_forward_args(tmp_path: Path) -> None:
     assert "--output-format" not in pssa and pssa[-1] == "--x"
 
 
+def test_envcheck_argv_runs_the_helper_on_the_project_and_forwards_args(tmp_path: Path) -> None:
+    as_json = tools.envcheck_argv(_ctx(tmp_path, ToolOutputFormat.JSON, args=("--extra",)))
+    assert as_json[0] == "/usr/bin/python3"
+    assert as_json[1].endswith("_envcheck.py")
+    assert as_json[2:] == ["--project-dir", str(tmp_path), "--output-format", "json", "--extra"]
+    as_text = tools.envcheck_argv(_ctx(tmp_path, ToolOutputFormat.TEXT))
+    assert as_text[2:] == ["--project-dir", str(tmp_path)]
+
+
 def test_integration_pytest_argv(tmp_path: Path) -> None:
     assert tools.integration_pytest_argv(_ctx(tmp_path, args=("-k", "smoke"))) == [
         "pytest",

@@ -24,7 +24,8 @@ def test_test_pipeline_stage_names_and_orders() -> None:
     assert by_name["ruff_format_apply"] == 20
     assert by_name["ruff_fix_apply"] == 30
     # The order-40 batch runs every read-only check in parallel; shellcheck only reads too
-    # (shfmt -d, never -w), so it joins the batch rather than running alone after it.
+    # (shfmt -d, never -w), so it joins the batch rather than running alone after it, and so
+    # does envcheck, which only parses the project's .py files.
     order_40 = {s.name for s in stages if s.order == 40}
     assert order_40 == {
         "bandit",
@@ -36,6 +37,7 @@ def test_test_pipeline_stage_names_and_orders() -> None:
         "ruff_lint",
         "psscriptanalyzer",
         "shellcheck",
+        "envcheck",
     }
 
 
@@ -43,7 +45,7 @@ def test_test_pipeline_batches_are_ordered() -> None:
     batches = group_into_batches(list(PIPELINES["test"]), key=lambda s: s.order)
     orders = [batch[0].order for batch in batches]
     assert orders == [10, 15, 20, 30, 40, 50]
-    assert len(next(b for b in batches if b[0].order == 40)) == 9  # parallel batch
+    assert len(next(b for b in batches if b[0].order == 40)) == 10  # parallel batch
     # The Windows suite runs alone, after every Linux check.
     assert [s.name for s in batches[-1]] == ["windows_tests"]
 
