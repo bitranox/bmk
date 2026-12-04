@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [3.38.1] - 2026-12-04
+
 ### Fixed
 
 - The Windows test stage no longer stops Python from writing bytecode. It set
