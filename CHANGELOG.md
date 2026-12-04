@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [3.39.0] - 2026-12-04
+
 ### Changed
 
 - `envcheck` follows a helper imported from another module of the project, not only one defined in
