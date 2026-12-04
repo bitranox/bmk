@@ -6,6 +6,16 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Changed
+
+- `envcheck` follows a helper imported from another module of the project, not only one defined in
+  the same file: a relative or absolute `from ... import f`, a call through a module alias
+  (`alias.f(...)` after `import pkg.mod as alias` or `from pkg import mod`), and a name re-exported
+  by a package `__init__.py`. Arguments are read where the call is, the helper's returns and
+  defaults in its own module. A project that shares one env-building helper across modules no
+  longer gets every call flagged `unknown`, so it need not copy the helper into each module.
+  An import from outside the project still reads as `unknown`.
+
 ## [3.38.1] - 2026-12-04
 
 ### Fixed

@@ -25,9 +25,11 @@ project's own files, never importing or running them. A value is SAFE when it is
 ``os.environ``, a copy or merge of it (``{**os.environ, ...}``, ``dict(os.environ, ...)``,
 ``os.environ | {...}``), a comprehension over it, an allowlist comprehension that keeps
 ``SYSTEMROOT``, or ``None``. It is followed through local assignments, closures, module
-constants, same-module helper returns (arguments bound per call), same-module callers of a
-parameter, and pytest fixtures (the same file, then each ``conftest.py`` up to the project
-root). What cannot be followed is UNKNOWN, which the stage refuses like a risky value.
+constants, helper returns (arguments bound per call; the helper may be defined in this file or
+imported from another module of the project, relative or absolute, through a re-export in an
+``__init__.py`` too), same-module callers of a parameter, and pytest fixtures (the same file,
+then each ``conftest.py`` up to the project root). What cannot be followed is UNKNOWN, which the
+stage refuses like a risky value.
 """
 
 from __future__ import annotations
@@ -51,12 +53,17 @@ _TRACKED_MODULES = frozenset({"subprocess", "asyncio", "os"})
 _TRANSPARENT_DECORATORS = frozenset({"staticmethod", "classmethod", "cache", "lru_cache", "wraps"})
 # Deep enough for helper -> parameter -> caller chains, shallow enough to stop on recursion.
 _MAX_DEPTH = 16
+# A name re-exported through package __init__ files: a few hops cover real layouts, and the
+# bound also stops an import cycle.
+_MAX_IMPORT_HOPS = 4
 _SYSTEMROOT = "SYSTEMROOT"
 
 FunctionNode: TypeAlias = "ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda"
 # A function that can be called by name, so its callers can be looked for; a lambda cannot.
 NamedFunction: TypeAlias = "ast.FunctionDef | ast.AsyncFunctionDef"
 _SCOPE_TYPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+# A helper a call resolves to, with the file that defines it (which may not be the caller's).
+_Helper: TypeAlias = "tuple[_Module, FunctionNode]"
 
 
 class Verdict(Enum):
@@ -152,6 +159,27 @@ def short(node: ast.AST, limit: int = 80) -> str:
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
+@dataclass(frozen=True)
+class _Import:
+    """What one local name is imported as: ``from <level dots><module> import <name>``.
+
+    Attributes:
+        level: The number of leading dots; 0 for an absolute import.
+        module: The dotted module after the dots; "" for ``from . import x``.
+        name: The imported name; None when the local name is the module itself (``import a.b as c``).
+    """
+
+    level: int
+    module: str
+    name: str | None
+
+    def module_path(self) -> str:
+        """The dotted module the local name stands for when it is used as a module."""
+        if self.name is None:
+            return self.module
+        return f"{self.module}.{self.name}" if self.module else self.name
+
+
 class _Module:
     """One parsed file: import aliases, parent links, functions and bindings."""
 
@@ -162,6 +190,7 @@ class _Module:
         self.func_alias: dict[str, str] = {}
         self.environ_names: set[str] = set()
         self.getenv_names: set[str] = set()
+        self.imports: dict[str, _Import] = {}
         self.parents: dict[ast.AST, ast.AST] = {}
         for node in ast.walk(tree):
             for child in ast.iter_child_nodes(node):
@@ -169,6 +198,7 @@ class _Module:
             self._note_import(node)
 
     def _note_import(self, node: ast.AST) -> None:
+        self._note_project_import(node)
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name in _TRACKED_MODULES:
@@ -182,6 +212,18 @@ class _Module:
                     self.getenv_names.add(local)
                 else:
                     self.func_alias[local] = f"{node.module}.{alias.name}"
+
+    def _note_project_import(self, node: ast.AST) -> None:
+        """Every import, so a helper imported from another project module can be found."""
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                # ``import a.b`` binds ``a``; only ``import a.b as c`` binds the module itself.
+                module = alias.name if alias.asname else alias.name.split(".")[0]
+                self.imports[alias.asname or module] = _Import(0, module, None)
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name != "*":
+                    self.imports[alias.asname or alias.name] = _Import(node.level, node.module or "", alias.name)
 
     def call_target(self, func: ast.expr) -> str | None:
         """The subprocess-launching function ``func`` names, or None."""
@@ -243,6 +285,29 @@ class SourceIndex:
             self._modules[path] = _parse(path)
         return self._modules[path]
 
+    def module_file(self, importer: Path, level: int, dotted: str) -> Path | None:
+        """The project file a module name resolves to from ``importer``, or None outside the project.
+
+        Relative names count from the importing file's directory; absolute ones are looked for
+        under ``src/`` and then the project root, the two layouts a project installs from.
+        """
+        parts = [part for part in dotted.split(".") if part]
+        if level:
+            base = importer.parent
+            for _ in range(level - 1):
+                base = base.parent
+            roots = [base]
+        else:
+            roots = [self.project_dir / "src", self.project_dir]
+        for root in roots:
+            for candidate in _module_candidates(root, parts):
+                if candidate.is_file() and self._inside(candidate):
+                    return candidate
+        return None
+
+    def _inside(self, path: Path) -> bool:
+        return path.resolve().is_relative_to(self.project_dir.resolve())
+
     def conftests(self, path: Path) -> Iterator[_Module]:
         """Each ``conftest.py`` from the directory of ``path`` up to the project root."""
         directory = path.parent
@@ -255,6 +320,14 @@ class SourceIndex:
             if directory in (self.project_dir, directory.parent):
                 return
             directory = directory.parent
+
+
+def _module_candidates(root: Path, parts: list[str]) -> list[Path]:
+    """The files a dotted name may be under ``root``: a package's ``__init__.py`` first, as Python looks."""
+    package = root.joinpath(*parts) / "__init__.py"
+    if not parts:
+        return [package]
+    return [package, root.joinpath(*parts[:-1], f"{parts[-1]}.py")]
 
 
 def _parse(path: Path) -> _Module | None:
@@ -805,27 +878,63 @@ class _Tracer:
             return _reading(Verdict.UNKNOWN, Cause.UNTRACED, module.origin(call))
         return self.classify(bound.expr, bound.frame, depth)
 
-    def _resolve_helper(self, func: ast.expr, frame: _Frame) -> FunctionNode | None:
-        """The same-module function a call names: a module or enclosing function, or ``self.method``."""
+    def _resolve_helper(self, func: ast.expr, frame: _Frame) -> _Helper | None:
+        """The function a call names, and the file defining it.
+
+        A name: an enclosing or module function of this file, else one imported from another project
+        module. ``self.method`` / ``cls.method``: the enclosing class's method. ``alias.f``: ``f`` in the
+        project module ``alias`` was imported as.
+        """
         module = frame.module
         if isinstance(func, ast.Name):
-            return _function_named(module, frame.scope, func.id)
-        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and frame.scope is not None:
-            owner = _method_owner(module, frame.scope)
-            if owner is not None and func.value.id in {"self", "cls", owner.name}:
-                return _first_function(owner.body, func.attr)
-        return None
+            local = _function_named(module, frame.scope, func.id)
+            return (module, local) if local is not None else self._imported_function(module, func.id, 0)
+        if not (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)):
+            return None
+        owner = _method_owner(module, frame.scope) if frame.scope is not None else None
+        if owner is not None and func.value.id in {"self", "cls", owner.name}:
+            method = _first_function(owner.body, func.attr)
+            return (module, method) if method is not None else None
+        target = self._imported_module(module, func.value.id)
+        return self._defined_in(target, func.attr, 1) if target is not None else None
+
+    def _imported_function(self, module: _Module, local: str, hops: int) -> _Helper | None:
+        """The function ``local`` is imported as in ``module``, from a project file; None otherwise."""
+        imported = module.imports.get(local)
+        if imported is None or imported.name is None or hops > _MAX_IMPORT_HOPS:
+            return None
+        path = self.index.module_file(module.path, imported.level, imported.module)
+        target = self.index.module(path) if path is not None else None
+        return self._defined_in(target, imported.name, hops + 1) if target is not None else None
+
+    def _defined_in(self, module: _Module, name: str, hops: int) -> _Helper | None:
+        """``def name`` at the top of ``module``, or the function it re-exports under that name."""
+        found = _first_function(module.tree.body, name)
+        return (module, found) if found is not None else self._imported_function(module, name, hops)
+
+    def _imported_module(self, module: _Module, local: str) -> _Module | None:
+        """The project module ``local`` names (``import pkg.mod as local``, ``from pkg import local``)."""
+        imported = module.imports.get(local)
+        if imported is None:
+            return None
+        path = self.index.module_file(module.path, imported.level, imported.module_path())
+        return self.index.module(path) if path is not None else None
 
     def _helper_returns(
-        self, fn: FunctionNode, call: ast.Call, frame: _Frame, depth: int, index: int | None = None
+        self, helper: _Helper, call: ast.Call, frame: _Frame, depth: int, index: int | None = None
     ) -> Reading:
-        """What ``fn`` returns, with its parameters bound to this call's arguments."""
+        """What the helper returns, with its parameters bound to this call's arguments.
+
+        The arguments are evaluated where the call is (``frame``); the return values and the
+        defaults in the helper's own module, which differs from the caller's for an imported helper.
+        """
+        module, fn = helper
         key = (id(fn), "<returns>")
         if key in self._active:
             return _reading(Verdict.UNKNOWN, Cause.UNTRACED, frame.module.origin(call))
         self._active.add(key)
         try:
-            return self._returns(frame.module, fn, _bind(fn, call, frame, frame.module), depth, index)
+            return self._returns(module, fn, _bind(fn, call, frame, module), depth, index)
         finally:
             self._active.discard(key)
 

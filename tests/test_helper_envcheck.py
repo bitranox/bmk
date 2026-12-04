@@ -435,6 +435,201 @@ def test_closures_module_constants_unpacking_and_kwargs_are_followed(tmp_path: P
     assert _verdicts(tmp_path, {"mod.py": source}) == [Verdict.MERGED, Verdict.MERGED, Verdict.MERGED, Verdict.RISKY]
 
 
+# --- helpers imported from another project module ------------------------------------------
+
+_MERGING_HELPER = """
+    import os
+
+    def child_env():
+        return {**os.environ, "LANG": "C"}
+"""
+
+_LITERAL_HELPER = """
+    def child_env():
+        return {"PATH": "/bin"}
+"""
+
+# (files, the file holding the call) for each way a call can reach a helper defined elsewhere.
+_CROSS_MODULE_SHAPES = {
+    "relative-from": (
+        {
+            "pkg/__init__.py": "",
+            "pkg/mod.py": """
+            import subprocess
+            from .helpers import child_env
+
+            subprocess.run(["x"], env=child_env())
+        """,
+        },
+        "pkg/mod.py",
+    ),
+    "absolute-from-src-layout": (
+        {
+            "src/pkg/__init__.py": "",
+            "src/pkg/mod.py": """
+            import subprocess
+            from pkg.helpers import child_env
+
+            subprocess.run(["x"], env=child_env())
+        """,
+        },
+        "src/pkg/mod.py",
+    ),
+    "module-attribute": (
+        {
+            "pkg/__init__.py": "",
+            "pkg/mod.py": """
+            import subprocess
+            from pkg import helpers
+
+            subprocess.run(["x"], env=helpers.child_env())
+        """,
+        },
+        "pkg/mod.py",
+    ),
+    "dotted-import-alias": (
+        {
+            "pkg/__init__.py": "",
+            "pkg/mod.py": """
+            import subprocess
+            import pkg.helpers as h
+
+            subprocess.run(["x"], env=h.child_env())
+        """,
+        },
+        "pkg/mod.py",
+    ),
+    "re-exported-by-init": (
+        {
+            "pkg/__init__.py": "from .helpers import child_env\n",
+            "pkg/sub/__init__.py": "",
+            "pkg/sub/mod.py": """
+            import subprocess
+            from pkg import child_env
+
+            subprocess.run(["x"], env=child_env())
+        """,
+        },
+        "pkg/sub/mod.py",
+    ),
+}
+
+
+def _helper_path(files: dict[str, str]) -> str:
+    return "src/pkg/helpers.py" if "src/pkg/__init__.py" in files else "pkg/helpers.py"
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("shape", sorted(_CROSS_MODULE_SHAPES))
+@pytest.mark.parametrize(
+    ("helper", "verdict"),
+    [(_MERGING_HELPER, Verdict.MERGED), (_LITERAL_HELPER, Verdict.RISKY)],
+    ids=["merges", "literal"],
+)
+def test_a_helper_imported_from_another_project_module_is_followed(
+    tmp_path: Path, shape: str, helper: str, verdict: Verdict
+) -> None:
+    files, target = _CROSS_MODULE_SHAPES[shape]
+    assert _verdicts(tmp_path, {**files, _helper_path(files): helper}, target) == [verdict]
+
+
+_ARGUMENT_HELPER = """
+    import os
+
+    BASE = {**os.environ}
+
+    def merged(extra):
+        return {**os.environ, **extra}
+
+    def passthrough(env):
+        return env
+
+    def defaulted(env=BASE):
+        return env
+"""
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("call", "verdict"),
+    [
+        ('merged({"A": "1"})', Verdict.MERGED),
+        ('passthrough({"A": "1"})', Verdict.RISKY),
+        ("passthrough(LOCAL)", Verdict.MERGED),
+        ("defaulted()", Verdict.MERGED),
+    ],
+    ids=[
+        "merges-its-argument",
+        "returns-a-literal-argument",
+        "argument-is-a-caller-constant",
+        "default-in-helper-module",
+    ],
+)
+def test_a_cross_module_helper_binds_arguments_in_the_caller_and_defaults_in_its_own_module(
+    tmp_path: Path, call: str, verdict: Verdict
+) -> None:
+    caller = f"""
+        import os
+        import subprocess
+        from .helpers import merged, passthrough, defaulted
+
+        LOCAL = os.environ.copy()
+
+        subprocess.run(["x"], env={call})
+    """
+    files = {"pkg/__init__.py": "", "pkg/helpers.py": _ARGUMENT_HELPER, "pkg/mod.py": caller}
+    assert _verdicts(tmp_path, files, "pkg/mod.py") == [verdict]
+
+
+@pytest.mark.os_agnostic
+def test_the_allowlist_helper_shape_of_a_real_project_is_followed_across_modules(tmp_path: Path) -> None:
+    helper = """
+        import os
+        import sys
+
+        _WINDOWS_START_VARIABLES = ("SYSTEMROOT",)
+
+        def child_environment(env):
+            if env is None:
+                return None
+            given = dict(env)
+            carried = {name: os.environ[name] for name in _WINDOWS_START_VARIABLES if _lacks(given, name)}
+            return {**carried, **given}
+
+        def _lacks(env, name):
+            return sys.platform == "win32" and name in os.environ and name not in env
+    """
+    caller = """
+        import subprocess
+        from .process_exec import child_environment
+
+        def start(argv, env):
+            subprocess.Popen(argv, env=child_environment(env))
+
+        def main():
+            start(["x"], {"A": "1"})
+    """
+    files = {"pkg/__init__.py": "", "pkg/process_exec.py": helper, "pkg/tree.py": caller}
+    assert [v.safe for v in _verdicts(tmp_path, files, "pkg/tree.py")] == [True]
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    "importer",
+    ["from somelib import child_env", "from .missing import child_env", "from ...outside import child_env"],
+    ids=["third-party", "no-such-module", "above-the-project"],
+)
+def test_a_helper_whose_module_is_not_in_the_project_stays_unknown(tmp_path: Path, importer: str) -> None:
+    caller = f"""
+        import subprocess
+        {importer}
+
+        subprocess.run(["x"], env=child_env())
+    """
+    files = {"pkg/__init__.py": "", "pkg/mod.py": caller, "somelib.py.txt": _MERGING_HELPER}
+    assert _verdicts(tmp_path, files, "pkg/mod.py") == [Verdict.UNKNOWN]
+
+
 # --- messages, output and exit codes --------------------------------------------------------
 
 
