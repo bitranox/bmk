@@ -6,6 +6,13 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [3.39.1] - 2026-12-07
+
+### Changed
+
+- `devops-bmk` skill: the `[project]` example in `references/venv.md` uses
+  `requires-python = ">=3.12"` and a 3.12 classifier, matching the marketplace copy of the skill.
+
 ## [3.39.0] - 2026-12-04
 
 ### Changed
