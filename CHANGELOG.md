@@ -12,6 +12,7 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 - `devops-bmk` skill: the `[project]` example in `references/venv.md` uses
   `requires-python = ">=3.12"` and a 3.12 classifier, matching the marketplace copy of the skill.
+- Runtime dependency floors raised: filelock >=4.3.1 -> >=4.3.2 (Python 3.11 and newer).
 
 ## [3.39.0] - 2026-12-04
 
