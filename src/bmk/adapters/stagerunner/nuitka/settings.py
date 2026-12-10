@@ -28,6 +28,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StrictBool,
+    StrictInt,
     ValidationError,
     field_validator,
     model_validator,
@@ -333,7 +334,9 @@ class NuitkaSettings(BaseModel):
     nuitka: Annotated[str, Field(min_length=1, max_length=200)] = ">=4.4.1"
     manylinux_image: str = "quay.io/pypa/manylinux_2_28_x86_64"
     debian_newest: str = "trixie"
-    timeout_seconds: Annotated[int, Field(ge=1, le=_MAX_TIMEOUT_SECONDS)] = 3600
+    # Strict: a lax int reads `true` as 1 second and "60" or 2.0 as numbers, so a wrong value
+    # would set a timeout nobody wrote; TOML, --set and the environment all give a real int.
+    timeout_seconds: Annotated[StrictInt, Field(ge=1, le=_MAX_TIMEOUT_SECONDS)] = 3600
 
     @field_validator("python", mode="before")
     @classmethod

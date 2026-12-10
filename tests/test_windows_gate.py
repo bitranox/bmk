@@ -192,6 +192,7 @@ def test_a_full_section_validates_with_defaults_and_home_expanded(tmp_path: Path
         ({"share_unc": "/not/unc"}, "windows.share_unc:"),
         ({"local_share_root": "relative/dir"}, "windows.local_share_root:"),
         ({"timeout_seconds": 0}, "windows.timeout_seconds:"),
+        ({"timeout_seconds": True}, "windows.timeout_seconds:"),
         ({"hots": "typo"}, "windows.hots:"),
     ],
 )

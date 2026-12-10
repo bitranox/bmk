@@ -310,7 +310,15 @@ def test_a_value_of_the_wrong_type_is_refused_in_bmk_s_words(table: dict[str, An
 
 @pytest.mark.os_agnostic
 @pytest.mark.parametrize(
-    ("timeout", "kind"), [("soon", "a string"), (1.5, "a decimal number")], ids=["a-string", "a-fraction"]
+    ("timeout", "kind"),
+    [
+        ("soon", "a string"),
+        (1.5, "a decimal number"),
+        (True, "a boolean"),
+        ("60", "a string"),
+        (2.0, "a decimal number"),
+    ],
+    ids=["a-string", "a-fraction", "a-boolean", "digits-in-a-string", "a-whole-float"],
 )
 def test_a_bmk_section_value_of_the_wrong_type_is_refused_in_bmk_s_words(timeout: object, kind: str) -> None:
     with pytest.raises(ConfigurationError) as caught:

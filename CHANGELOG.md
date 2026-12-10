@@ -52,6 +52,9 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   would read as the file to compile; an empty argument and more than 256 arguments are refused
   too. Such an argument used to reach Nuitka and override the launcher, the output file or the
   build mode bmk set.
+- `nuitka.timeout_seconds` and `windows.timeout_seconds` take a whole number only: `true` used to
+  read as a 1-second timeout, and `"60"` or `2.0` were taken as numbers. They are refused now
+  (`nuitka.timeout_seconds: must be a whole number, not a boolean`).
 
 ## [3.39.1] - 2026-12-07
 

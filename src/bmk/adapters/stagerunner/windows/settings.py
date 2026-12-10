@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, cast
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictInt, ValidationError, field_validator
 
 if TYPE_CHECKING:
     from pydantic_core import ErrorDetails
@@ -62,7 +62,9 @@ class WindowsSettings(BaseModel):
     drive: Annotated[str, Field(pattern=_DRIVE_PATTERN)] = "W:"
     local_share_root: Path
     password_file: Path
-    timeout_seconds: Annotated[int, Field(ge=1, le=_MAX_TIMEOUT_SECONDS)] = 3600
+    # Strict: a lax int reads `true` as 1 second and "60" or 2.0 as numbers, so a wrong value
+    # would set a timeout nobody wrote; TOML, --set and the environment all give a real int.
+    timeout_seconds: Annotated[StrictInt, Field(ge=1, le=_MAX_TIMEOUT_SECONDS)] = 3600
 
     @field_validator("ssh_key", "local_share_root", "password_file", mode="after")
     @classmethod
