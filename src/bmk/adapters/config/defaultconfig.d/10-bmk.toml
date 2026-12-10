@@ -172,6 +172,15 @@ cooldown = "7 days"
 #                                            hours. Untouched if [tool.pyright].include
 #                                            is set.
 #
+# Read only by `build-exe` and `release` (optional; full detail in
+# docs/pyproject-reference.md):
+#   [tool.bmk.nuitka]                     -> onefile executables built with Nuitka and
+#                                            attached to a release: targets (required),
+#                                            entry, or executables (a list of
+#                                            { entry, nuitka-args } for several), nuitka-args,
+#                                            include-package-data. How they build is set in
+#                                            the [nuitka] section above.
+#
 # WATCH THE SPELLING. [tool.scripts.test] uses hyphens (pytest-verbosity,
 # exclude-markers), but [tool.coverage.report].fail_under uses an underscore, because that
 # is coverage's own key. A hyphen/underscore mix-up does not error - the key is simply

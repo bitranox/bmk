@@ -58,9 +58,9 @@ Target grammar: `<os>-<arch>[-<base>]`.
 | `arch` | `x86_64`, `aarch64`                                                       |
 | `base` | Linux only: `manylinux`, `manylinux_2_<N>`, `debian`, `debian-<codename>` |
 
-Refused before anything builds (exit 2): an unknown or malformed name, a duplicate, a `base` on
-Windows or none on Linux, an `entry` not in `[project.scripts]`, and a target with no build path
-on this machine. `aarch64` has no build path yet, so listing it is refused with that reason.
+Refused before anything builds: an unknown or malformed name, a duplicate, a `base` on Windows or
+none on Linux, and an `entry` not in `[project.scripts]` (exit 78); a target with no build path on
+this machine (exit 2). `aarch64` has no build path yet, so listing it is refused with that reason.
 
 Executables are compiled only on one Python minor, bmk config `nuitka.python` (default `3.15`). A
 project whose classifiers lack `Programming Language :: Python :: 3.15` is refused with that
