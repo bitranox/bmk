@@ -40,6 +40,7 @@ _TYPE_WORDS = {
     "int_type": "must be a whole number",
     "int_parsing": "must be a whole number",
     "int_from_float": "must be a whole number",
+    "path_type": "must be a path",
 }
 
 
@@ -65,8 +66,10 @@ def _bound_words(item: ErrorDetails) -> str | None:
     match item["type"]:
         case "too_short" | "string_too_short" if ctx.get("min_length") == 1:
             return "must not be empty"
-        case "string_too_long":
-            return f"must be at most {ctx['max_length']} characters, not {len(value)}"
+        case "string_too_long" | "too_long":
+            # A length bound after a before-validator reports the generic too_long, for a string too.
+            unit = "characters" if isinstance(value, str) else "items"
+            return f"must be at most {ctx['max_length']} {unit}, not {len(value)}"
         case "greater_than_equal":
             return f"must be at least {ctx['ge']}, not {value!r}"
         case "less_than_equal":

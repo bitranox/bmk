@@ -13,23 +13,27 @@ Contents:
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, cast
+from typing import Annotated, cast
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictInt, ValidationError, field_validator
 
-if TYPE_CHECKING:
-    from pydantic_core import ErrorDetails
+from bmk.adapters.stagerunner.validation_words import model_keys, refusal_line
 
 __all__ = ["WindowsConfig", "WindowsSettings", "parse_windows_config"]
 
 # A host or user name goes into ssh's argv as `user@host`: a leading dash would be read as an
-# option, and whitespace or shell characters are never part of a real name.
-_NAME_PATTERN = r"^[A-Za-z0-9_][A-Za-z0-9._-]*$"
-_UNC_PATTERN = r"^\\\\[^\\/\s]+\\[^\\/]+"
-_DRIVE_PATTERN = r"^[A-Za-z]:$"
+# option, and whitespace or shell characters are never part of a real name. The shapes are checked
+# in validators, so a refusal says what the key takes in bmk's words; ASCII classes, since a
+# non-ASCII letter names no host or account here.
+_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+_NAME_RULE = '(letters, digits and "._-", not starting with "." or "-")'
+# Only the start is checked (server and share); the rest of a UNC path is free.
+_UNC_START = re.compile(r"\\\\[^\\/\s]+\\[^\\/]+")
+_DRIVE = re.compile(r"[A-Za-z]:")
 _MAX_TIMEOUT_SECONDS = 86_400
 
 
@@ -55,16 +59,48 @@ class WindowsSettings(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    host: Annotated[str, BeforeValidator(_as_text), Field(pattern=_NAME_PATTERN, max_length=253)]
-    user: Annotated[str, BeforeValidator(_as_text), Field(pattern=_NAME_PATTERN, max_length=104)]
+    host: Annotated[str, BeforeValidator(_as_text), Field(max_length=253)]
+    user: Annotated[str, BeforeValidator(_as_text), Field(max_length=104)]
     ssh_key: Path
-    share_unc: Annotated[str, Field(pattern=_UNC_PATTERN, max_length=260)]
-    drive: Annotated[str, Field(pattern=_DRIVE_PATTERN)] = "W:"
+    share_unc: Annotated[str, Field(max_length=260)]
+    drive: str = "W:"
     local_share_root: Path
     password_file: Path
     # Strict: a lax int reads `true` as 1 second and "60" or 2.0 as numbers, so a wrong value
     # would set a timeout nobody wrote; TOML, --set and the environment all give a real int.
     timeout_seconds: Annotated[StrictInt, Field(ge=1, le=_MAX_TIMEOUT_SECONDS)] = 3600
+
+    @field_validator("host", mode="after")
+    @classmethod
+    def _host_name(cls, value: str) -> str:
+        if _NAME.fullmatch(value) is None:
+            msg = f'must be a host name such as "winbox" {_NAME_RULE}, not {value!r}'
+            raise ValueError(msg)
+        return value
+
+    @field_validator("user", mode="after")
+    @classmethod
+    def _user_name(cls, value: str) -> str:
+        if _NAME.fullmatch(value) is None:
+            msg = f'must be a user name such as "builder" {_NAME_RULE}, not {value!r}'
+            raise ValueError(msg)
+        return value
+
+    @field_validator("share_unc", mode="after")
+    @classmethod
+    def _unc(cls, value: str) -> str:
+        if _UNC_START.match(value) is None:
+            msg = f'must be a share as Windows names it, such as "\\\\server\\share", not {value!r}'
+            raise ValueError(msg)
+        return value
+
+    @field_validator("drive", mode="after")
+    @classmethod
+    def _drive_letter(cls, value: str) -> str:
+        if _DRIVE.fullmatch(value) is None:
+            msg = f'must be a drive letter and a colon such as "W:", not {value!r}'
+            raise ValueError(msg)
+        return value
 
     @field_validator("ssh_key", "local_share_root", "password_file", mode="after")
     @classmethod
@@ -106,7 +142,7 @@ def parse_windows_config(section: object) -> WindowsConfig:
         >>> parse_windows_config({}).settings is None
         True
         >>> parse_windows_config({"host": "winbox"}).problems[0]
-        'windows.user: Field required'
+        'windows.user: must be set'
     """
     raw = dict(cast("Mapping[str, object]", section)) if isinstance(section, Mapping) else {}
     if not raw:
@@ -114,10 +150,9 @@ def parse_windows_config(section: object) -> WindowsConfig:
     try:
         return WindowsConfig(settings=WindowsSettings.model_validate(raw))
     except ValidationError as exc:
-        return WindowsConfig(problems=tuple(_problem(item) for item in exc.errors(include_url=False)))
+        problems = (refusal_line("windows", item, known=_KEYS) for item in exc.errors(include_url=False))
+        return WindowsConfig(problems=tuple(problems))
 
 
-def _problem(item: ErrorDetails) -> str:
-    """One refusal line, ``windows.<key>: <reason>``, never echoing a library's internals."""
-    location = ".".join(str(part) for part in item["loc"])
-    return f"windows.{location}: {item['msg']}"
+#: The keys the section reads, for a refusal of an unknown one.
+_KEYS = model_keys(WindowsSettings)

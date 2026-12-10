@@ -51,6 +51,11 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   string`), a missing or empty value (`must be set`, `must not be empty`), an unknown key with the
   keys known there, a value out of range (`timeout_seconds: must be at most 86400, not 90000`) and
   a malformed name (`python: must be a Python minor version such as "3.15", not 'abc'`).
+- A refusal of bmk's `[windows]` section is in bmk's words too: `windows.user: must be set` instead
+  of "Field required", a host or user name, a share, a drive letter and a path each say what the key
+  takes (`windows.drive: must be a drive letter and a colon such as "W:", not 'WW'`) instead of the
+  pattern the library matched, a value out of range names the bound, and an unknown key lists the
+  keys the section reads. The same names, shares and drives are accepted as before.
 - `nuitka-args`, in the table and in an `executables` item, also refuse what Nuitka would read as
   bmk's own: `--main`, `--script-name`, `--main-entry-point` and `-o`, an abbreviation of a flag
   bmk sets (`--output-fi` is `--output-filename` to Nuitka), and a bare word or `--`, which Nuitka

@@ -211,6 +211,105 @@ def test_a_bad_value_is_refused_naming_its_key(tmp_path: Path, override: dict[st
     assert any(line.startswith(problem) for line in config.problems), config.problems
 
 
+_NAME_RULE = '(letters, digits and "._-", not starting with "." or "-")'
+_WINDOWS_KEYS = "host, user, ssh_key, share_unc, drive, local_share_root, password_file, timeout_seconds"
+#: One bad value each, over a section that is otherwise valid, and the one line bmk prints for it.
+_WINDOWS_REFUSALS: list[tuple[dict[str, object], str]] = [
+    (
+        {"host": "-oProxyCommand=evil"},
+        f"windows.host: must be a host name such as \"winbox\" {_NAME_RULE}, not '-oProxyCommand=evil'",
+    ),
+    ({"user": "a b"}, f"windows.user: must be a user name such as \"builder\" {_NAME_RULE}, not 'a b'"),
+    ({"host": "a" * 254}, "windows.host: must be at most 253 characters, not 254"),
+    ({"host": True}, "windows.host: must be a string, not a boolean"),
+    (
+        {"share_unc": "/not/unc"},
+        "windows.share_unc: must be a share as Windows names it, such as \"\\\\server\\share\", not '/not/unc'",
+    ),
+    ({"drive": "WW"}, "windows.drive: must be a drive letter and a colon such as \"W:\", not 'WW'"),
+    ({"drive": 3}, "windows.drive: must be a string, not a number"),
+    ({"ssh_key": 3}, "windows.ssh_key: must be a path, not a number"),
+    ({"local_share_root": "relative/dir"}, "windows.local_share_root: must be an absolute path, got 'relative/dir'"),
+    ({"timeout_seconds": 0}, "windows.timeout_seconds: must be at least 1, not 0"),
+    ({"timeout_seconds": 86_401}, "windows.timeout_seconds: must be at most 86400, not 86401"),
+    ({"timeout_seconds": True}, "windows.timeout_seconds: must be a whole number, not a boolean"),
+    ({"hots": "typo"}, f"windows.hots: unknown key (known here: {_WINDOWS_KEYS})"),
+]
+_WINDOWS_REFUSAL_IDS = [
+    "host-an-option",
+    "user-with-a-space",
+    "host-too-long",
+    "host-a-boolean",
+    "share-not-unc",
+    "drive-not-a-letter",
+    "drive-a-number",
+    "key-a-number",
+    "root-relative",
+    "timeout-zero",
+    "timeout-past-a-day",
+    "timeout-a-boolean",
+    "unknown-key",
+]
+
+
+def _windows_problems(tmp_path: Path, override: dict[str, object]) -> tuple[str, ...]:
+    raw: dict[str, object] = {
+        "host": "winbox",
+        "user": "builder",
+        "ssh_key": "k",
+        "share_unc": "\\\\fileserver\\projects",
+        "local_share_root": str(tmp_path),
+        "password_file": "p",
+        **override,
+    }
+    config = parse_windows_config(raw)
+    assert config.settings is None
+    return config.problems
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(("override", "line"), _WINDOWS_REFUSALS, ids=_WINDOWS_REFUSAL_IDS)
+def test_every_refusal_of_the_section_is_one_line_in_bmk_s_words(
+    tmp_path: Path, override: dict[str, object], line: str
+) -> None:
+    assert _windows_problems(tmp_path, override) == (line,)
+
+
+@pytest.mark.os_agnostic
+def test_a_section_missing_its_required_keys_names_each_one() -> None:
+    assert parse_windows_config({"host": "winbox"}).problems == (
+        "windows.user: must be set",
+        "windows.ssh_key: must be set",
+        "windows.share_unc: must be set",
+        "windows.local_share_root: must be set",
+        "windows.password_file: must be set",
+    )
+
+
+#: Phrases of the validation library's own messages and the name of bmk's private model.
+_WINDOWS_LIBRARY_WORDS = (
+    "Input should",
+    "Input is not",
+    "should match pattern",
+    "Field required",
+    "Extra inputs",
+    "String should",
+    "Value should",
+    "Value error",
+    "pathlib",
+    "WindowsSettings",
+)
+
+
+@pytest.mark.os_agnostic
+def test_no_refusal_of_the_section_carries_the_validation_library_s_words(tmp_path: Path) -> None:
+    lines = [line for override, _ in _WINDOWS_REFUSALS for line in _windows_problems(tmp_path, override)]
+    lines += parse_windows_config({"host": "winbox"}).problems
+
+    assert len(lines) == len(_WINDOWS_REFUSALS) + 5
+    assert [(line, word) for line in lines for word in _WINDOWS_LIBRARY_WORDS if word in line] == []
+
+
 # --- when the gate runs inside make test ---------------------------------------------------------
 
 
@@ -261,7 +360,7 @@ def test_a_refused_section_names_each_problem(tmp_path: Path) -> None:
     config = parse_windows_config({"host": "winbox"})
     ran = _run(WindowsTestsAction(runner=_FakeRunner()), _ctx(share.project, config))
     assert ran.code == GateExit.CANNOT_RUN
-    assert "windows.user: Field required" in ran.output
+    assert "windows.user: must be set" in ran.output
 
 
 # --- bmk test-windows (standalone) ---------------------------------------------------------------
