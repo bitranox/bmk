@@ -18,6 +18,21 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   arguments when the table lists it. The `build-exe` JSON manifest adds `entries` and an `entry` on
   each asset and failure; a table without `executables` builds exactly as before. A window program
   must exit 0 on `--version` without a console, since every build runs it once as a smoke test.
+  Every executable has a cache entry of its own, so two executables of one entry point are built
+  apart.
+
+### Changed
+
+- The `build-exe` cache keeps the 4 commits built last, each with every executable's entry, and
+  never prunes the commit a run just built. The cache key now includes the executable's name, so
+  the first clean build after updating bmk compiles afresh.
+
+### Fixed
+
+- `build-exe` and `make release` refuse an executable name (a `[project.scripts]` key) that is not
+  a plain file name - a letter or digit first, then only letters, digits and `. _ + -`, at most 64
+  characters - before anything is built. A name such as an absolute path used to be joined onto the
+  output directory, and the file it named was deleted before the build.
 
 ## [3.39.1] - 2026-12-07
 

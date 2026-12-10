@@ -156,8 +156,14 @@ must declare its `Programming Language :: Python :: X.Y` classifier; without it 
 File names are `<entry>-<version>-windows-x86_64.exe` and `<entry>-<version>-linux-x86_64-glibc<X.Y>`.
 A build from a working tree with uncommitted changes carries `+dirty` after the version
 (`mytool-1.2.3+dirty-linux-x86_64-glibc2.41`), so it cannot pass for a release file, and is never
-cached. A clean tree's build is cached in `<git common dir>/bmk/nuitka/cache` (the newest 4 keys
-kept); building the same commit with the same settings again copies it from there.
+cached. A clean tree's build is cached in `<git common dir>/bmk/nuitka/cache`, one entry per
+executable, so two executables of one entry point are built apart. The 4 commits built last are
+kept, each with every executable's entry, and the commit a run just built is never pruned; building
+the same commit with the same settings again copies it from there.
+
+An executable's name (its `[project.scripts]` key) names its files, so it must be a plain file
+name: it starts with a letter or digit, holds only letters, digits and `. _ + -`, and is at most 64
+characters. Any other name is refused before anything is built, exit 78.
 
 Output is a JSON manifest (`ok`, `entry`, `entries`, `version`, `dirty`, `assets` with `entry`,
 `target`, `file`, `glibc`, `size` and `sha256`, and `failed` with each failure's `entry`, `target`,

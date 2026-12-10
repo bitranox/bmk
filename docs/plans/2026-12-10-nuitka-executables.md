@@ -95,6 +95,9 @@ Each was taken while building the tasks; the reason follows the decision.
   the same entry point and the same arguments share a cache entry; that is harmless because the
   build script and the Windows agent do not use the executable's name inside the build (the name
   only names the output file, and the cache slot is per target).
+  Reversed by Group B (R4-F1, R2-F2): each build is given its name as the output file name, which
+  Nuitka writes into a Windows binary's version resources when a version-info flag is given, so a
+  shared entry shipped the other executable's binary; the cache key now holds the name.
 - **D6. `release.json` schema unchanged.** `StagedAsset` (`file`, `target`, `size`, `sha256`,
   `note`) already names each file, and the file name carries the entry; the release notes list
   every file. Adding an `entry` key would break the `extra="forbid"` reader of an older bmk.
