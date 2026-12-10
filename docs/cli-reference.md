@@ -173,8 +173,9 @@ anything is built, exit 22.
 Output is a JSON manifest (`ok`, `entry`, `entries`, `version`, `dirty`, `assets` with `entry`,
 `target`, `file`, `glibc`, `size` and `sha256`, and `failed` with each failure's `entry`, `target`,
 `problem` and last log lines), or with `--human` one line per executable, the build logs streaming
-to stderr as they come. `entries` lists every executable the run built, and `entry` is the first of
-them. With several executables, a `--human` failure line names the executable before the target.
+to stderr as they come. `entries` lists every executable the run set out to build, a failed one
+included (the assets' `entry` names the ones it built), and `entry` is the first of them. With
+several executables, a `--human` failure line names the executable before the target.
 
 |  |  |
 |---|---|

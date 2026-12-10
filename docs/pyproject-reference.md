@@ -311,7 +311,7 @@ targets = [
     "linux-x86_64-debian",      # the newest Debian stable's glibc
 ]
 entry = "mytool"                # optional: a [project.scripts] name; default the first one
-nuitka-args = ["--lto=no"]      # optional, passed to Nuitka as written
+nuitka-args = ["--lto=no"]      # optional: extra Nuitka flags, a value as --name=value
 include-package-data = true     # optional: ship the entry package's data files (the default)
 ```
 

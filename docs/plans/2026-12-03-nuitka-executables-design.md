@@ -32,8 +32,23 @@ targets = [
   # "linux-x86_64-manylinux_2_34",    # an exact manylinux floor
 ]
 entry = "mytool"                         # optional: a [project.scripts] name; default the first
-nuitka-args = ["--include-package-data=mytool"]   # optional, passed through verbatim
+nuitka-args = ["--include-package-data=mytool"]   # optional, extra flags (--name=value)
 ```
+
+Several executables from one project (a console and a window program) are listed under
+`executables` instead of `entry`, each built for every target; an item's own `nuitka-args` come
+after the table's:
+
+```toml
+executables = [
+  { entry = "mytool" },
+  { entry = "mytoolw", nuitka-args = ["--windows-console-mode=disable"] },
+]
+```
+
+`nuitka-args` refuses what bmk sets itself (the build mode, the output directory and file name, the
+file to compile), abbreviated or not, and a bare word or `--`, which Nuitka would read as the file
+to compile.
 
 Target grammar: `<os>-<arch>[-<base>]`.
 
@@ -92,16 +107,18 @@ the exe back into the staged run directory on the share, purge the local run dir
 
 **Cache:** a clean tree's builds under `<git common dir>/bmk/nuitka/cache/<tree>-<settings>/`,
 one directory per target holding the binary and its `facts.json` (written last; a hit is
-re-measured against it). The key covers the tree hash and every setting that shapes a binary
-(build Python, Nuitka specifier, base images, entry point, extra Nuitka arguments). The 4 entries
-used last are kept, so a release that stopped after its builds, run again on the same commit,
-copies them instead of compiling.
+re-measured against it). The key covers the tree hash, the executable's name and every setting that shapes a
+binary (build Python, Nuitka specifier, base images, entry point, extra Nuitka arguments). The 4
+trees used last are kept, each with every entry it holds, and the tree a run just built is never
+pruned, so a release that stopped after its builds, run again on the same commit, copies every
+executable instead of compiling.
 
 ## Commands
 
 * `bmk build-exe [--target T ...] [--entry NAME] [--out DIR]`, make form
   `make build-exe TARGET=T`. Builds the working tree as it is, dirty included. With no `--target`
   it builds the table's list; a project without the table can still test-build with `--target`.
+  It builds every executable of the table, or only the one `--entry` names.
   Output goes to `--out` (default `dist/exe/`), and one manifest line per file to stdout or the
   JSON envelope.
 * `bmk build-exe --list-targets`: the grammar, the bases the current config resolves, and which
