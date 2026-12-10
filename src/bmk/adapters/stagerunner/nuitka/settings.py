@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Annotated, Any, cast
+from typing import Annotated, Any, cast
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from pydantic import (
@@ -34,11 +34,9 @@ from pydantic import (
     model_validator,
 )
 
+from bmk.adapters.stagerunner.validation_words import model_keys, refusal_line, value_kind
 from bmk.domain.errors import ConfigurationError, RefusalError
 from bmk.domain.exe_target import ExeTarget, entry_name_problem
-
-if TYPE_CHECKING:
-    from pydantic_core import ErrorDetails
 
 __all__ = [
     "NuitkaExecutable",
@@ -83,27 +81,11 @@ _IMAGE = re.compile(r"[a-z0-9][a-z0-9./_-]*(?::[A-Za-z0-9._-]+)?")
 _CODENAME = re.compile(r"[a-z]+")
 
 
-#: What a TOML value is, in the words of its reader; bool comes before int, which it subclasses.
-_KINDS: tuple[tuple[type | tuple[type, ...], str], ...] = (
-    (bool, "a boolean"),
-    (int, "a number"),
-    (float, "a decimal number"),
-    (str, "a string"),
-    (Mapping, "a table"),
-    ((list, tuple), "a list"),
-)
-
-
-def _kind(value: object) -> str:
-    """What ``value`` is, as a refusal names it: a string, a number, a table, ..."""
-    return next((words for kind, words in _KINDS if isinstance(value, kind)), type(value).__name__)
-
-
 def _list_of(what: str, example: str, value: object, *, hint: str = "") -> list[object]:
     """``value`` as a list, or a refusal saying what the key holds instead of the library's words."""
     if isinstance(value, list | tuple):
         return list(cast("list[object] | tuple[object, ...]", value))
-    msg = f"must be a list of {what} such as {example}, not {_kind(value)}"
+    msg = f"must be a list of {what} such as {example}, not {value_kind(value)}"
     raise ValueError(f"{msg} {hint}" if hint and isinstance(value, Mapping) else msg)
 
 
@@ -111,7 +93,7 @@ def _target_list(value: object) -> object:
     names = _list_of("target names", '["linux-x86_64-manylinux"]', value)
     for name in names:
         if not isinstance(name, str):
-            msg = f'each target is a name such as "linux-x86_64-manylinux", not {_kind(name)}'
+            msg = f'each target is a name such as "linux-x86_64-manylinux", not {value_kind(name)}'
             raise ValueError(msg)
     return tuple(ExeTarget.parse(cast("str", name)) for name in names)
 
@@ -419,7 +401,7 @@ def load_nuitka_project(tool_bmk: Mapping[str, Any], *, scripts: Mapping[str, st
         table = _ProjectTable.model_validate(dict(cast("Mapping[str, object]", raw)))
     except ValidationError as exc:
         problems = "; ".join(
-            _problem("tool.bmk.nuitka", item, known=_TABLE_KEYS, item_known=_ITEM_KEYS)
+            refusal_line("tool.bmk.nuitka", item, known=_TABLE_KEYS, item_known=_ITEM_KEYS)
             for item in exc.errors(include_url=False)
         )
         raise ConfigurationError(f"{_TABLE}: {problems}") from None
@@ -505,7 +487,9 @@ def parse_nuitka_settings(section: object) -> NuitkaSettings:
     try:
         return NuitkaSettings.model_validate(raw)
     except ValidationError as exc:
-        problems = "; ".join(_problem("nuitka", item, known=_SECTION_KEYS) for item in exc.errors(include_url=False))
+        problems = "; ".join(
+            refusal_line("nuitka", item, known=_SECTION_KEYS) for item in exc.errors(include_url=False)
+        )
         raise ConfigurationError(f"bmk configuration: {problems}") from None
 
 
@@ -528,83 +512,6 @@ def require_build_python(declared_minors: tuple[str, ...], *, python: str) -> No
     )
 
 
-#: A value of the wrong type, in bmk's words: what the key takes, then what it holds (`_kind`).
-_TYPE_WORDS = {
-    "string_type": "must be a string",
-    "bool_type": "must be true or false",
-    "int_type": "must be a whole number",
-    "int_parsing": "must be a whole number",
-    "int_from_float": "must be a whole number",
-}
-
-
-def _keys(model: type[BaseModel]) -> tuple[str, ...]:
-    """The keys ``model`` reads, as written in TOML, for a refusal of an unknown one."""
-    return tuple(field.alias or name for name, field in model.model_fields.items())
-
-
-_TABLE_KEYS = _keys(_ProjectTable)
-_ITEM_KEYS = _keys(_ExecutableTable)
-_SECTION_KEYS = _keys(NuitkaSettings)
-
-
-def _bound_words(item: ErrorDetails) -> str | None:
-    """A value outside a length or range bound, in bmk's words, or None for another refusal."""
-    ctx: dict[str, Any] = item.get("ctx") or {}
-    value = item["input"]
-    match item["type"]:
-        case "too_short" | "string_too_short" if ctx.get("min_length") == 1:
-            return "must not be empty"
-        case "string_too_long":
-            return f"must be at most {ctx['max_length']} characters, not {len(value)}"
-        case "greater_than_equal":
-            return f"must be at least {ctx['ge']}, not {value!r}"
-        case "less_than_equal":
-            return f"must be at most {ctx['le']}, not {value!r}"
-        case _:
-            return None
-
-
-def _unknown_key(key: str | int, *, known: tuple[str, ...]) -> str:
-    """Why ``key`` is refused: the key it spells with underscores, else the keys read here.
-
-    Example:
-        >>> _unknown_key("nuitka_args", known=("entry", "nuitka-args"))
-        'unknown key; use nuitka-args'
-        >>> _unknown_key("args", known=("entry", "nuitka-args"))
-        'unknown key (known here: entry, nuitka-args)'
-    """
-    dashed = str(key).replace("_", "-")
-    if dashed in known:
-        return f"unknown key; use {dashed}"
-    return f"unknown key (known here: {', '.join(known)})"
-
-
-def _reason(item: ErrorDetails, *, known: tuple[str, ...]) -> str:
-    """Why the value at ``item`` is refused, in bmk's words; only bmk's own validators' text is kept."""
-    kind = item["type"]
-    if kind == "value_error":
-        return item["msg"].removeprefix("Value error, ")
-    if kind in _TYPE_WORDS:
-        return f"{_TYPE_WORDS[kind]}, not {_kind(item['input'])}"
-    if kind == "missing":
-        return "must be set"
-    if kind == "extra_forbidden":
-        return _unknown_key(item["loc"][-1], known=known)
-    # Any refusal not named above still never shows the library's text: it names its own models
-    # and internal tags, which a project cannot act on.
-    return _bound_words(item) or f"cannot be {_kind(item['input'])} here"
-
-
-def _problem(prefix: str, item: ErrorDetails, *, known: tuple[str, ...], item_known: tuple[str, ...] = ()) -> str:
-    """One refusal line, ``<prefix>.<key>[<index>]: <reason>``, never echoing a library's internals.
-
-    A list index stays in the key (``executables[1].nuitka-args``), so a refusal in one item of
-    several names that item; an unknown key inside an item lists the item's keys (``item_known``).
-    """
-    location = ""
-    for part in item["loc"]:
-        location += f"[{part}]" if isinstance(part, int) else (f".{part}" if location else str(part))
-    in_item = bool(item_known) and any(isinstance(part, int) for part in item["loc"][:-1])
-    reason = _reason(item, known=item_known if in_item else known)
-    return f"{prefix}.{location}: {reason}" if location else f"{prefix}: {reason}"
+_TABLE_KEYS = model_keys(_ProjectTable)
+_ITEM_KEYS = model_keys(_ExecutableTable)
+_SECTION_KEYS = model_keys(NuitkaSettings)
