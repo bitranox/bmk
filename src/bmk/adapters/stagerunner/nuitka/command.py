@@ -273,7 +273,11 @@ def _entry_builders(
         builder = production(executable)
         if tree is not None:
             key = cache_key(
-                tree, settings=settings, entry_point=executable.entry_point, nuitka_args=executable.nuitka_args
+                tree,
+                settings=settings,
+                entry=executable.entry,
+                entry_point=executable.entry_point,
+                nuitka_args=executable.nuitka_args,
             )
             builder = CachedBuilder(builder, entry_dir=cache_root / key)
         builders[executable.entry] = builder

@@ -116,23 +116,44 @@ def test_a_failed_build_is_not_cached(tmp_path: Path) -> None:
 @pytest.mark.os_agnostic
 def test_every_setting_that_shapes_a_binary_changes_the_key() -> None:
     base = NuitkaSettings()
-    key = cache_key("a" * 40, settings=base, entry_point="m:f", nuitka_args=())
+    key = cache_key("a" * 40, settings=base, entry="tool", entry_point="m:f", nuitka_args=())
     variants = [
-        cache_key("b" * 40, settings=base, entry_point="m:f", nuitka_args=()),
-        cache_key("a" * 40, settings=base.model_copy(update={"python": "3.16"}), entry_point="m:f", nuitka_args=()),
-        cache_key("a" * 40, settings=base.model_copy(update={"nuitka": "==4.5"}), entry_point="m:f", nuitka_args=()),
+        cache_key("b" * 40, settings=base, entry="tool", entry_point="m:f", nuitka_args=()),
         cache_key(
-            "a" * 40, settings=base.model_copy(update={"manylinux_image": "x/y"}), entry_point="m:f", nuitka_args=()
+            "a" * 40,
+            settings=base.model_copy(update={"python": "3.16"}),
+            entry="tool",
+            entry_point="m:f",
+            nuitka_args=(),
         ),
         cache_key(
-            "a" * 40, settings=base.model_copy(update={"debian_newest": "forky"}), entry_point="m:f", nuitka_args=()
+            "a" * 40,
+            settings=base.model_copy(update={"nuitka": "==4.5"}),
+            entry="tool",
+            entry_point="m:f",
+            nuitka_args=(),
         ),
-        cache_key("a" * 40, settings=base, entry_point="m:g", nuitka_args=()),
-        cache_key("a" * 40, settings=base, entry_point="m:f", nuitka_args=("--lto=yes",)),
+        cache_key(
+            "a" * 40,
+            settings=base.model_copy(update={"manylinux_image": "x/y"}),
+            entry="tool",
+            entry_point="m:f",
+            nuitka_args=(),
+        ),
+        cache_key(
+            "a" * 40,
+            settings=base.model_copy(update={"debian_newest": "forky"}),
+            entry="tool",
+            entry_point="m:f",
+            nuitka_args=(),
+        ),
+        cache_key("a" * 40, settings=base, entry="toolw", entry_point="m:f", nuitka_args=()),
+        cache_key("a" * 40, settings=base, entry="tool", entry_point="m:g", nuitka_args=()),
+        cache_key("a" * 40, settings=base, entry="tool", entry_point="m:f", nuitka_args=("--lto=yes",)),
     ]
 
     assert len({key, *variants}) == 1 + len(variants)
-    assert cache_key("a" * 40, settings=base, entry_point="m:f", nuitka_args=()) == key
+    assert cache_key("a" * 40, settings=base, entry="tool", entry_point="m:f", nuitka_args=()) == key
 
 
 @pytest.mark.os_agnostic

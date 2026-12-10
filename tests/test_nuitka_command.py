@@ -402,3 +402,35 @@ def test_a_script_name_that_is_a_path_outside_the_project_is_refused_before_any_
 
     assert victim.read_bytes() == b"keep me"
     assert docker.builds == []
+
+
+_ONE_ENTRY_POINT_TWICE = """\
+[project]
+name = "mytool"
+version = "1.2.3"
+classifiers = ["Programming Language :: Python :: 3.15"]
+
+[project.scripts]
+mytool = "mytool.cli:main"
+mytoolw = "mytool.cli:main"
+
+[tool.bmk.nuitka]
+targets = ["linux-x86_64-manylinux"]
+executables = [{ entry = "mytool" }, { entry = "mytoolw" }]
+"""
+
+
+@pytest.mark.os_agnostic
+def test_two_executables_of_one_entry_point_are_built_and_cached_apart(tmp_path: Path) -> None:
+    """Nuitka writes the output file name into the binary, so one cache entry cannot serve both."""
+    project = _repo(tmp_path / "proj", pyproject=_ONE_ENTRY_POINT_TWICE)
+    docker = _FakeDocker()
+    machine = Machine(docker=True, uv_binary=project / "uv", docker_runner=docker)
+
+    code = build_exe(project, BuildExeOptions(), sections=_NO_WINDOWS, out=io.StringIO(), machine=machine)
+
+    dist = project / "dist" / "exe"
+    assert code == 0
+    assert [name for name, _, _ in docker.builds] == ["mytool", "mytoolw"]
+    assert (dist / "mytoolw-1.2.3-linux-x86_64-glibc2.28").read_bytes() == f"mytoolw {_DATA}".encode()
+    assert len(list((project / ".git" / "bmk" / "nuitka" / "cache").iterdir())) == 2

@@ -4,8 +4,10 @@ A release builds every target before it pushes; when the release stops after the
 refused push, a failed upload) and runs again on the same commit, the builds come from here.
 Only a clean tree is cached: its tree hash names the content exactly, while a dirty tree's
 content has no name. The key also covers every setting that shapes a binary (the build Python,
-the Nuitka specifier, the base images, the entry point, the extra Nuitka arguments), so changing
-one of them builds afresh.
+the Nuitka specifier, the base images, the executable's name, its entry point, the extra Nuitka
+arguments), so changing one of them builds afresh. The name is in the key because Nuitka writes
+the output file name into the binary (a Windows executable's version resources), so two
+executables of one entry point are two different binaries.
 
 Layout: ``<cache root>/<tree hash prefix>-<settings digest>/<target>/`` holds the binary and its
 ``facts.json``, written last, so an entry a crash cut short has no facts and reads as a miss. A
@@ -56,23 +58,28 @@ class _Facts(BaseModel):
     sha256: str
 
 
-def cache_key(tree: str, *, settings: NuitkaSettings, entry_point: str, nuitka_args: tuple[str, ...]) -> str:
-    """The cache entry name for a clean tree built with these settings.
+def cache_key(
+    tree: str, *, settings: NuitkaSettings, entry: str, entry_point: str, nuitka_args: tuple[str, ...]
+) -> str:
+    """The cache entry name for one executable of a clean tree built with these settings.
 
     Args:
         tree: The tree hash of the clean working tree.
         settings: bmk's ``[nuitka]`` section.
-        entry_point: The ``module:function`` the executables run.
-        nuitka_args: The project's extra Nuitka arguments.
+        entry: The executable's name, the console script it runs.
+        entry_point: The ``module:function`` the executable runs.
+        nuitka_args: The executable's extra Nuitka arguments.
 
     Returns:
         ``<first 12 characters of the tree hash>-<16 hex digits over the settings>``.
 
     Example:
         >>> from bmk.adapters.stagerunner.nuitka.settings import NuitkaSettings
-        >>> key = cache_key("a" * 40, settings=NuitkaSettings(), entry_point="m:f", nuitka_args=())
+        >>> key = cache_key("a" * 40, settings=NuitkaSettings(), entry="tool", entry_point="m:f", nuitka_args=())
         >>> key.startswith("aaaaaaaaaaaa-"), len(key)
         (True, 29)
+        >>> key == cache_key("a" * 40, settings=NuitkaSettings(), entry="toolw", entry_point="m:f", nuitka_args=())
+        False
     """
     shaping = {
         "tree": tree,
@@ -80,6 +87,7 @@ def cache_key(tree: str, *, settings: NuitkaSettings, entry_point: str, nuitka_a
         "nuitka": settings.nuitka,
         "manylinux_image": settings.manylinux_image,
         "debian_newest": settings.debian_newest,
+        "entry": entry,
         "entry_point": entry_point,
         "nuitka_args": list(nuitka_args),
     }
