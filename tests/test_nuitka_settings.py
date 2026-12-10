@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from bmk.adapters.stagerunner.nuitka.settings import (
+    NuitkaExecutable,
     NuitkaSettings,
     load_nuitka_project,
     parse_nuitka_settings,
@@ -41,8 +42,7 @@ def test_the_table_reads_targets_entry_and_extra_arguments() -> None:
 
     assert project is not None
     assert project.targets == (ExeTarget.parse("windows-x86_64"), ExeTarget.parse("linux-x86_64-debian"))
-    assert project.entry == "mytool-admin"
-    assert project.entry_point == "mytool.admin:run"
+    assert project.executables == (NuitkaExecutable(entry="mytool-admin", entry_point="mytool.admin:run"),)
     assert project.nuitka_args == ("--include-package-data=mytool",)
     assert project.include_package_data is True
 
@@ -62,7 +62,7 @@ def test_without_an_entry_the_first_console_script_is_built() -> None:
     project = load_nuitka_project({"nuitka": {"targets": ["windows-x86_64"]}}, scripts=_SCRIPTS)
 
     assert project is not None
-    assert (project.entry, project.entry_point) == ("mytool", "mytool.cli:main")
+    assert project.executables == (NuitkaExecutable(entry="mytool", entry_point="mytool.cli:main"),)
 
 
 @pytest.mark.os_agnostic

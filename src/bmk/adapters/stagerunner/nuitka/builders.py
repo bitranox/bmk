@@ -2,6 +2,7 @@
 
 Contents:
     * :class:`DispatchingBuilder` - a :class:`~.run.TargetBuilder` over both build paths.
+    * :class:`EntryBuilders` - a :class:`~.run.TargetBuilder` that hands each executable to its own builder.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from .result import BuildResult
 from .windows import WindowsBuildRequest, build_windows
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
     from bmk.domain.exe_target import ExeTarget
@@ -25,9 +27,10 @@ if TYPE_CHECKING:
     from ..windows.gate import RemoteRunner
     from ..windows.settings import WindowsSettings
     from .linux import DockerRun
+    from .run import TargetBuilder
     from .settings import NuitkaSettings
 
-__all__ = ["DispatchingBuilder"]
+__all__ = ["DispatchingBuilder", "EntryBuilders"]
 
 
 @dataclass(frozen=True)
@@ -102,3 +105,19 @@ class DispatchingBuilder:
             nuitka_args=self.nuitka_args,
         )
         return build_linux(request, self.settings, run=self.docker, uv_binary=self.uv_binary, sink=self.sink)
+
+
+@dataclass(frozen=True)
+class EntryBuilders:
+    """Builds each executable of a run with the builder made for it (its entry point, its arguments).
+
+    Attributes:
+        by_entry: One builder per executable, keyed by the executable's entry; the run passes the
+            entry as the binary's ``name``.
+    """
+
+    by_entry: Mapping[str, TargetBuilder]
+
+    def __call__(self, target: ExeTarget, *, source_dir: Path, out_dir: Path, name: str) -> BuildResult:
+        """Build ``target`` for the executable named ``name`` with that executable's builder."""
+        return self.by_entry[name](target, source_dir=source_dir, out_dir=out_dir, name=name)

@@ -7,7 +7,8 @@ path for. The last kind names every such target in one message rather than the f
 
 Contents:
     * :class:`BuildPaths` - which build paths this machine has.
-    * :class:`BuildPlan` - the resolved targets, entry, version and extra Nuitka arguments.
+    * :class:`ExecutablePlan` - one executable: its entry and its full extra Nuitka arguments.
+    * :class:`BuildPlan` - the resolved targets, executables and version.
     * :func:`plan_build` - resolve and refuse.
 """
 
@@ -20,13 +21,13 @@ from bmk.domain.errors import ConfigurationError, RefusalError
 from bmk.domain.exe_target import ExeTarget, ExeTargetError
 from bmk.domain.version import parse_project_version
 
-from .settings import load_nuitka_project, require_build_python, resolve_entry
+from .settings import NuitkaExecutable, load_nuitka_project, require_build_python, resolve_entry
 
 if TYPE_CHECKING:
     from ..helpers._toml_config import PyprojectConfig
     from .settings import NuitkaSettings
 
-__all__ = ["BuildPaths", "BuildPlan", "plan_build"]
+__all__ = ["BuildPaths", "BuildPlan", "ExecutablePlan", "plan_build"]
 
 _PYTHON_CLASSIFIER = "Programming Language :: Python :: "
 _PACKAGE_DATA = "--include-package-data="
@@ -47,25 +48,36 @@ class BuildPaths(NamedTuple):
     windows_refused: tuple[str, ...] = ()
 
 
+class ExecutablePlan(NamedTuple):
+    """One executable of a run, built for every target of the run.
+
+    Attributes:
+        entry: The console script it runs; it names its asset files.
+        entry_point: That script's ``module:function``.
+        nuitka_args: The Nuitka arguments beyond bmk's fixed ones: the entry package's data flag
+            (unless the table turns it off or names it itself), then the table's arguments for
+            every executable, then this executable's own.
+    """
+
+    entry: str
+    entry_point: str
+    nuitka_args: tuple[str, ...] = ()
+
+
 class BuildPlan(NamedTuple):
     """One run's executables.
 
     Attributes:
         targets: The targets, in the order they were listed.
-        entry: The console script the executables run; it names the asset files.
-        entry_point: That script's ``module:function``.
+        executables: The executables, in the order they were listed; each is built for every target.
         version: The project's version.
         dirty: The working tree has uncommitted changes, so the assets carry ``+dirty``.
-        nuitka_args: The Nuitka arguments beyond bmk's fixed ones: the entry package's data flag
-            (unless the table turns it off or names it itself), then the table's own arguments.
     """
 
     targets: tuple[ExeTarget, ...]
-    entry: str
-    entry_point: str
+    executables: tuple[ExecutablePlan, ...]
     version: str
     dirty: bool
-    nuitka_args: tuple[str, ...] = ()
 
 
 def plan_build(
@@ -106,20 +118,26 @@ def plan_build(
     version = str(parse_project_version(config.project.version))
     if entry or table is None:
         name, entry_point = resolve_entry(entry, scripts=scripts)
+        chosen: tuple[NuitkaExecutable, ...] = (NuitkaExecutable(entry=name, entry_point=entry_point),)
     else:
-        name, entry_point = table.entry, table.entry_point
+        chosen = table.executables
     require_build_python(_declared_minors(config.project.classifiers), python=settings.python)
     _require_build_paths(targets, paths)
-    own_args = table.nuitka_args if table else ()
+    shared = table.nuitka_args if table else ()
     with_data = table.include_package_data if table else True
     return BuildPlan(
         targets=targets,
-        entry=name,
-        entry_point=entry_point,
+        executables=tuple(_executable_plan(executable, shared, with_data=with_data) for executable in chosen),
         version=version,
         dirty=dirty,
-        nuitka_args=_package_data_args(entry_point, own_args) + own_args if with_data else own_args,
     )
+
+
+def _executable_plan(executable: NuitkaExecutable, shared: tuple[str, ...], *, with_data: bool) -> ExecutablePlan:
+    """One executable's plan: its own arguments after the table's, the package-data flag first."""
+    own_args = shared + executable.nuitka_args
+    data = _package_data_args(executable.entry_point, own_args) if with_data else ()
+    return ExecutablePlan(entry=executable.entry, entry_point=executable.entry_point, nuitka_args=data + own_args)
 
 
 def _package_data_args(entry_point: str, own_args: tuple[str, ...]) -> tuple[str, ...]:

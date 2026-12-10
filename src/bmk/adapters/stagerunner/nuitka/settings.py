@@ -6,7 +6,8 @@ The project table is read only by the commands that build executables (``build-e
 refused value, each naming its key, never a validation library's own text.
 
 Contents:
-    * :class:`NuitkaProject` - the validated project table, its entry resolved.
+    * :class:`NuitkaExecutable` - one executable of the table, its entry resolved.
+    * :class:`NuitkaProject` - the validated project table, its entries resolved.
     * :class:`NuitkaSettings` - bmk's ``[nuitka]`` section, all defaults today's values.
     * :func:`load_nuitka_project` - the raw ``[tool.bmk]`` table as a :class:`NuitkaProject`.
     * :func:`parse_nuitka_settings` - the raw ``[nuitka]`` section as :class:`NuitkaSettings`.
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
     from pydantic_core import ErrorDetails
 
 __all__ = [
+    "NuitkaExecutable",
     "NuitkaProject",
     "NuitkaSettings",
     "load_nuitka_project",
@@ -87,22 +89,37 @@ class _ProjectTable(BaseModel):
         return value
 
 
+class NuitkaExecutable(BaseModel):
+    """One executable: the console script it runs and the Nuitka arguments only it gets.
+
+    Attributes:
+        entry: The console script the executable runs (a ``[project.scripts]`` name); it names
+            the executable's files.
+        entry_point: That script's ``module:function``.
+        nuitka_args: Nuitka arguments for this executable alone, passed after the table's own.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    entry: str
+    entry_point: str
+    nuitka_args: tuple[str, ...] = ()
+
+
 class NuitkaProject(BaseModel):
-    """A project's executables: what to build, from which console script, with which extras.
+    """A project's executables: what to build, from which console scripts, with which extras.
 
     Attributes:
         targets: The targets a release builds, in the order listed.
-        entry: The console script the executable runs (a ``[project.scripts]`` name).
-        entry_point: That script's ``module:function``.
-        nuitka_args: Extra Nuitka arguments, passed through verbatim.
-        include_package_data: Whether bmk adds the entry package's data files to the build.
+        executables: The executables, in the order listed; at least one.
+        nuitka_args: Extra Nuitka arguments for every executable, passed through verbatim.
+        include_package_data: Whether bmk adds each entry package's data files to the build.
     """
 
     model_config = ConfigDict(frozen=True)
 
     targets: tuple[ExeTarget, ...]
-    entry: str
-    entry_point: str
+    executables: tuple[NuitkaExecutable, ...]
     nuitka_args: tuple[str, ...] = ()
     include_package_data: bool = True
 
@@ -169,7 +186,7 @@ def load_nuitka_project(tool_bmk: Mapping[str, Any], *, scripts: Mapping[str, st
         scripts: The project's ``[project.scripts]``.
 
     Returns:
-        The validated table with its entry resolved, or None when the table is absent.
+        The validated table with its entries resolved, or None when the table is absent.
 
     Raises:
         ConfigurationError: The table is malformed; one line per problem, each naming its key.
@@ -187,8 +204,7 @@ def load_nuitka_project(tool_bmk: Mapping[str, Any], *, scripts: Mapping[str, st
     entry, entry_point = resolve_entry(table.entry, scripts=scripts, where=_TABLE)
     return NuitkaProject(
         targets=table.targets,
-        entry=entry,
-        entry_point=entry_point,
+        executables=(NuitkaExecutable(entry=entry, entry_point=entry_point),),
         nuitka_args=table.nuitka_args,
         include_package_data=table.include_package_data,
     )

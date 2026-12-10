@@ -42,7 +42,7 @@ from ..helpers._toml_config import load_pyproject_config
 from ..output import PassthroughSink
 from ..windows.gate import WindowsRefusedError, read_password, share_relative_path
 from ..windows.settings import parse_windows_config
-from .builders import DispatchingBuilder
+from .builders import DispatchingBuilder, EntryBuilders
 from .cache import CachedBuilder, cache_key, prune_cache
 from .linux import image_for
 from .plan import BuildPaths, BuildPlan, plan_build
@@ -53,8 +53,11 @@ if sys.platform != "win32":  # the caller's ids exist only on POSIX; docker on W
     from os import getgid, getuid
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from ..output import OutputSink, SupportsWrite
     from ..windows.settings import WindowsConfig, WindowsSettings
+    from .plan import ExecutablePlan
 
 __all__ = [
     "BuildExeOptions",
@@ -188,21 +191,22 @@ def build_targets(
     work_root = state / "nuitka"
     password = _windows_password(plan, windows.settings, work_root)
     run_id = uuid.uuid4().hex[:12]
-    builder = machine.builder or DispatchingBuilder(
-        settings=settings,
-        run_id=run_id,
-        entry_point=plan.entry_point,
-        sink=sink,
-        nuitka_args=plan.nuitka_args,
-        uv_binary=machine.uv_binary,
-        owner=machine.owner,
-        windows=windows.settings,
-        password=password,
-    )
+
+    def production(executable: ExecutablePlan) -> TargetBuilder:
+        return machine.builder or DispatchingBuilder(
+            settings=settings,
+            run_id=run_id,
+            entry_point=executable.entry_point,
+            sink=sink,
+            nuitka_args=executable.nuitka_args,
+            uv_binary=machine.uv_binary,
+            owner=machine.owner,
+            windows=windows.settings,
+            password=password,
+        )
+
     cache_root = work_root / "cache"
-    if tree is not None:
-        key = cache_key(tree, settings=settings, entry_point=plan.entry_point, nuitka_args=plan.nuitka_args)
-        builder = CachedBuilder(builder, entry_dir=cache_root / key)
+    builder = _entry_builders(plan, production, settings=settings, tree=tree, cache_root=cache_root)
     report = run_builds(
         plan, project_dir=project_dir, work_root=work_root, out_dir=request.out_dir, builder=builder, run_id=run_id
     )
@@ -250,6 +254,27 @@ def build_exe(
     return 1 if outcome.report.failed else 0
 
 
+def _entry_builders(
+    plan: BuildPlan,
+    production: Callable[[ExecutablePlan], TargetBuilder],
+    *,
+    settings: NuitkaSettings,
+    tree: str | None,
+    cache_root: Path,
+) -> EntryBuilders:
+    """One builder per executable; for a clean tree each reads and fills its own cache entry."""
+    builders: dict[str, TargetBuilder] = {}
+    for executable in plan.executables:
+        builder = production(executable)
+        if tree is not None:
+            key = cache_key(
+                tree, settings=settings, entry_point=executable.entry_point, nuitka_args=executable.nuitka_args
+            )
+            builder = CachedBuilder(builder, entry_dir=cache_root / key)
+        builders[executable.entry] = builder
+    return EntryBuilders(builders)
+
+
 def _windows_password(plan: BuildPlan, windows: WindowsSettings | None, work_root: Path) -> str:
     """The share password when a Windows target is planned, after checking the host can reach the work root."""
     if windows is None or not any(target.os is ExeOS.WINDOWS for target in plan.targets):
@@ -274,7 +299,7 @@ def _render(plan: BuildPlan, report: RunReport, *, human: bool) -> str:
         return "".join(f"{line}\n" for line in lines)
     document = {
         "ok": not report.failed,
-        "entry": plan.entry,
+        "entry": plan.executables[0].entry,
         "version": plan.version,
         "dirty": plan.dirty,
         "assets": [

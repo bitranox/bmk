@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from bmk.adapters.stagerunner.helpers._toml_config import PyprojectConfig
-from bmk.adapters.stagerunner.nuitka.plan import BuildPaths, plan_build
+from bmk.adapters.stagerunner.nuitka.plan import BuildPaths, BuildPlan, ExecutablePlan, plan_build
 from bmk.adapters.stagerunner.nuitka.settings import NuitkaSettings
 from bmk.domain.errors import ConfigurationError, InvalidProjectVersionError, RefusalError
 from bmk.domain.exe_target import ExeTarget
@@ -36,6 +36,11 @@ def _targets(*names: str) -> tuple[ExeTarget, ...]:
     return tuple(ExeTarget.parse(name) for name in names)
 
 
+def _only(plan: BuildPlan) -> ExecutablePlan:
+    assert len(plan.executables) == 1
+    return plan.executables[0]
+
+
 @pytest.mark.os_agnostic
 def test_the_table_decides_targets_entry_and_extra_arguments() -> None:
     table = {
@@ -49,8 +54,8 @@ def test_the_table_decides_targets_entry_and_extra_arguments() -> None:
     )
 
     assert plan.targets == _targets("windows-x86_64", "linux-x86_64-manylinux")
-    assert (plan.entry, plan.entry_point) == ("mytool-admin", "mytool.admin:main")
-    assert plan.nuitka_args == ("--include-package-data=mytool", "--lto=no")
+    assert (_only(plan).entry, _only(plan).entry_point) == ("mytool-admin", "mytool.admin:main")
+    assert _only(plan).nuitka_args == ("--include-package-data=mytool", "--lto=no")
     assert (plan.version, plan.dirty) == ("1.2.3", False)
 
 
@@ -65,7 +70,7 @@ def test_the_entry_package_s_data_files_are_included_by_default() -> None:
         paths=_ALL_PATHS,
     )
 
-    assert plan.nuitka_args == ("--include-package-data=mytool",)
+    assert _only(plan).nuitka_args == ("--include-package-data=mytool",)
 
 
 @pytest.mark.os_agnostic
@@ -76,7 +81,7 @@ def test_include_package_data_false_leaves_the_package_data_out() -> None:
         _config(table=table), requested=(), entry="", dirty=False, settings=NuitkaSettings(), paths=_ALL_PATHS
     )
 
-    assert plan.nuitka_args == ("--lto=no",)
+    assert _only(plan).nuitka_args == ("--lto=no",)
 
 
 @pytest.mark.os_agnostic
@@ -92,7 +97,7 @@ def test_a_project_that_names_its_package_data_itself_gets_no_second_flag(own: s
         _config(table=table), requested=(), entry="", dirty=False, settings=NuitkaSettings(), paths=_ALL_PATHS
     )
 
-    assert plan.nuitka_args == (own,)
+    assert _only(plan).nuitka_args == (own,)
 
 
 @pytest.mark.os_agnostic
@@ -103,7 +108,7 @@ def test_another_package_s_data_flag_does_not_replace_the_entry_package_s() -> N
         _config(table=table), requested=(), entry="", dirty=False, settings=NuitkaSettings(), paths=_ALL_PATHS
     )
 
-    assert plan.nuitka_args == ("--include-package-data=mytool", "--include-package-data=mytoolkit")
+    assert _only(plan).nuitka_args == ("--include-package-data=mytool", "--include-package-data=mytoolkit")
 
 
 @pytest.mark.os_agnostic
@@ -120,7 +125,7 @@ def test_requested_targets_replace_the_table_and_keep_its_entry() -> None:
     )
 
     assert plan.targets == _targets("linux-x86_64-debian-bookworm")
-    assert (plan.entry, plan.dirty) == ("mytool-admin", True)
+    assert (_only(plan).entry, plan.dirty) == ("mytool-admin", True)
 
 
 @pytest.mark.os_agnostic
@@ -129,8 +134,8 @@ def test_a_project_without_the_table_builds_a_requested_target_from_its_first_sc
         _config(), requested=("windows-x86_64",), entry="", dirty=False, settings=NuitkaSettings(), paths=_ALL_PATHS
     )
 
-    assert (plan.entry, plan.entry_point) == ("mytool", "mytool.cli:main")
-    assert plan.nuitka_args == ("--include-package-data=mytool",)
+    assert (_only(plan).entry, _only(plan).entry_point) == ("mytool", "mytool.cli:main")
+    assert _only(plan).nuitka_args == ("--include-package-data=mytool",)
 
 
 @pytest.mark.os_agnostic
@@ -144,7 +149,7 @@ def test_an_explicit_entry_wins_over_the_table() -> None:
         paths=_ALL_PATHS,
     )
 
-    assert plan.entry_point == "mytool.cli:main"
+    assert _only(plan).entry_point == "mytool.cli:main"
 
 
 @pytest.mark.os_agnostic

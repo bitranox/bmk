@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from bmk.adapters.stagerunner.nuitka.plan import BuildPlan
+from bmk.adapters.stagerunner.nuitka.plan import BuildPlan, ExecutablePlan
 from bmk.adapters.stagerunner.nuitka.result import BuildResult, measure
 from bmk.adapters.stagerunner.nuitka.run import run_builds
 from bmk.domain.enums import ExeOS
@@ -19,11 +19,10 @@ if TYPE_CHECKING:
 _GLIBC = {"manylinux": "2.28", "manylinux_2_28": "2.28", "debian": "2.41"}
 
 
-def _plan(*names: str, dirty: bool = False) -> BuildPlan:
+def _plan(*names: str, dirty: bool = False, entries: tuple[str, ...] = ("mytool",)) -> BuildPlan:
     return BuildPlan(
         targets=tuple(ExeTarget.parse(name) for name in names),
-        entry="mytool",
-        entry_point="mytool.cli:main",
+        executables=tuple(ExecutablePlan(entry=entry, entry_point="mytool.cli:main") for entry in entries),
         version="1.2.3",
         dirty=dirty,
     )
@@ -42,9 +41,11 @@ class _FakeBuilder:
     def __init__(self, *, failing: tuple[str, ...] = ()) -> None:
         self.failing = failing
         self.seen: list[tuple[str, list[str]]] = []
+        self.names: list[str] = []
 
     def __call__(self, target: ExeTarget, *, source_dir: Path, out_dir: Path, name: str) -> BuildResult:
         self.seen.append((target.name, sorted(p.relative_to(source_dir).as_posix() for p in source_dir.rglob("*.py"))))
+        self.names.append(name)
         if target.name in self.failing:
             return BuildResult(ok=False, problem=f"{target.name} broke", tail=("last line",))
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -78,6 +79,51 @@ def test_each_target_lands_under_its_asset_name_with_its_facts(tmp_path: Path) -
         assert asset.path.parent == tmp_path / "dist"
         assert (asset.size, asset.sha256) == measure(asset.path)
     assert [seen for _, seen in builder.seen] == [["src/mytool/cli.py"], ["src/mytool/cli.py"]]
+
+
+@pytest.mark.os_agnostic
+def test_every_executable_is_built_for_every_target_under_its_own_name(tmp_path: Path) -> None:
+    builder = _FakeBuilder()
+
+    report = run_builds(
+        _plan("windows-x86_64", "linux-x86_64-debian", entries=("mytool", "mytoolw")),
+        project_dir=_project(tmp_path / "proj"),
+        work_root=tmp_path / "work",
+        out_dir=tmp_path / "dist",
+        builder=builder,
+        run_id="r1",
+    )
+
+    assert report.failed == ()
+    assert [(a.entry, a.target.name, a.path.name) for a in report.built] == [
+        ("mytool", "windows-x86_64", "mytool-1.2.3-windows-x86_64.exe"),
+        ("mytool", "linux-x86_64-debian", "mytool-1.2.3-linux-x86_64-glibc2.41"),
+        ("mytoolw", "windows-x86_64", "mytoolw-1.2.3-windows-x86_64.exe"),
+        ("mytoolw", "linux-x86_64-debian", "mytoolw-1.2.3-linux-x86_64-glibc2.41"),
+    ]
+    assert builder.names == ["mytool", "mytool", "mytoolw", "mytoolw"]
+    assert len(builder.seen) == 4
+
+
+@pytest.mark.os_agnostic
+def test_a_target_failing_for_one_executable_does_not_stop_the_next_executable(tmp_path: Path) -> None:
+    report = run_builds(
+        _plan("linux-x86_64-manylinux", "windows-x86_64", entries=("mytool", "mytoolw")),
+        project_dir=_project(tmp_path / "proj"),
+        work_root=tmp_path / "work",
+        out_dir=tmp_path / "dist",
+        builder=_FakeBuilder(failing=("linux-x86_64-manylinux",)),
+        run_id="r1",
+    )
+
+    assert [(a.entry, a.target.name) for a in report.built] == [
+        ("mytool", "windows-x86_64"),
+        ("mytoolw", "windows-x86_64"),
+    ]
+    assert [(f.entry, f.target.name, f.problem) for f in report.failed] == [
+        ("mytool", "linux-x86_64-manylinux", "linux-x86_64-manylinux broke"),
+        ("mytoolw", "linux-x86_64-manylinux", "linux-x86_64-manylinux broke"),
+    ]
 
 
 @pytest.mark.os_agnostic

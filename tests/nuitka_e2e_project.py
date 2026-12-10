@@ -81,4 +81,4 @@ def planned_nuitka_args(root: Path) -> tuple[str, ...]:
     config = load_pyproject_config(root / "pyproject.toml")
     paths = BuildPaths(docker=True, windows=True)
     plan = plan_build(config, requested=(), entry="", dirty=False, settings=NuitkaSettings(), paths=paths)
-    return plan.nuitka_args
+    return plan.executables[0].nuitka_args

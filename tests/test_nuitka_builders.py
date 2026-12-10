@@ -9,7 +9,8 @@ from typing import TYPE_CHECKING
 import pytest
 
 from bmk.adapters.stagerunner.bounded import Bounded
-from bmk.adapters.stagerunner.nuitka.builders import DispatchingBuilder
+from bmk.adapters.stagerunner.nuitka.builders import DispatchingBuilder, EntryBuilders
+from bmk.adapters.stagerunner.nuitka.result import BuildResult
 from bmk.adapters.stagerunner.nuitka.settings import NuitkaSettings
 from bmk.adapters.stagerunner.output import CapturingSink, OutputSink
 from bmk.adapters.stagerunner.windows.gate import (
@@ -24,6 +25,8 @@ from bmk.domain.exe_target import ExeTarget
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from bmk.adapters.stagerunner.nuitka.run import TargetBuilder
 
 
 class _FakeDocker:
@@ -140,3 +143,24 @@ def test_a_missing_build_path_is_a_failed_result_not_a_crash(
 
     assert not result.ok
     assert reason in result.problem
+
+
+def _labelled(label: str, calls: list[tuple[str, str]]) -> TargetBuilder:
+    def build(target: ExeTarget, *, source_dir: Path, out_dir: Path, name: str) -> BuildResult:
+        del source_dir, out_dir
+        calls.append((label, name))
+        return BuildResult(ok=False, problem=f"{label} {target.name}")
+
+    return build
+
+
+@pytest.mark.os_agnostic
+def test_each_executable_goes_to_the_builder_made_for_it(tmp_path: Path) -> None:
+    calls: list[tuple[str, str]] = []
+    builder = EntryBuilders({"mytool": _labelled("console", calls), "mytoolw": _labelled("window", calls)})
+    target = ExeTarget.parse("windows-x86_64")
+
+    problems = [builder(target, source_dir=tmp_path, out_dir=tmp_path, name=n).problem for n in ("mytoolw", "mytool")]
+
+    assert problems == ["window windows-x86_64", "console windows-x86_64"]
+    assert calls == [("window", "mytoolw"), ("console", "mytool")]
