@@ -36,6 +36,10 @@ ASSET_FILE_PATTERN = r"^[A-Za-z0-9_+-][A-Za-z0-9._+-]{0,199}$"
 _ASSET_FILE = re.compile(ASSET_FILE_PATTERN)
 #: The entry and the version each start the way a file name may, so neither can be empty or ``..``.
 _NAME_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
+#: The longest executable name. The asset name adds at most 30 characters to the entry and the
+#: version ("-", "+dirty", "-linux-aarch64-glibc2.NN" or "-windows-aarch64.exe"), so a 64-character
+#: entry leaves a version about 100 characters inside the 200 that ASSET_FILE_PATTERN allows.
+ENTRY_NAME_MAX = 64
 
 _PartEnum = TypeVar("_PartEnum", ExeOS, ExeArch)
 
@@ -138,6 +142,36 @@ def _parse_base(text: str, name: str) -> tuple[LinuxBase, str]:
     )
 
 
+def entry_name_problem(entry: str) -> str | None:
+    """Why ``entry`` cannot name an executable's files, or None when it can.
+
+    The builders join the name onto the output directory and clear that path before Nuitka
+    runs, so a name must be a plain file name before anything is built: never a path, never an
+    option, nothing outside ASCII letters, digits and ``. _ + -``. :func:`asset_name` applies the
+    same rule to the entry, so a name the plan accepted is never refused after its build.
+
+    Args:
+        entry: A console script name from ``[project.scripts]``.
+
+    Returns:
+        None when ``entry`` is a plain file name, else the rule it breaks, worded to follow it.
+
+    Examples:
+        >>> entry_name_problem("mytool") is None
+        True
+        >>> entry_name_problem("../mytool").startswith("is not a plain file name: it must start with")
+        True
+        >>> entry_name_problem("m" * 65).endswith("at most 64 characters")
+        True
+    """
+    if len(entry) <= ENTRY_NAME_MAX and _NAME_PART.fullmatch(entry) is not None:
+        return None
+    return (
+        "is not a plain file name: it must start with a letter or digit, hold only letters, "
+        f"digits and . _ + -, and be at most {ENTRY_NAME_MAX} characters"
+    )
+
+
 def asset_name(entry: str, version: str, target: ExeTarget, *, glibc: str | None, dirty: bool) -> str:
     """The file name an executable is uploaded under.
 
@@ -174,10 +208,10 @@ def asset_name(entry: str, version: str, target: ExeTarget, *, glibc: str | None
 
 def _plain_file_name(name: str, *, entry: str, version: str) -> str:
     """``name``, once it is a plain file name: it becomes a path under the output directory."""
-    parts_ok = _NAME_PART.fullmatch(entry) is not None and _NAME_PART.fullmatch(version) is not None
+    parts_ok = entry_name_problem(entry) is None and _NAME_PART.fullmatch(version) is not None
     if not parts_ok or _ASSET_FILE.fullmatch(name) is None:
         raise ExeTargetError(f"{name!r} is not a plain file name (entry {entry!r}, version {version!r})")
     return name
 
 
-__all__ = ["ASSET_FILE_PATTERN", "ExeTarget", "ExeTargetError", "asset_name"]
+__all__ = ["ASSET_FILE_PATTERN", "ENTRY_NAME_MAX", "ExeTarget", "ExeTargetError", "asset_name", "entry_name_problem"]

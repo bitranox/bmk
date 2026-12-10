@@ -288,3 +288,62 @@ def test_the_build_python_must_be_a_declared_classifier() -> None:
 
     assert caught.value.kind is RefusalKind.PRECONDITION
     assert "Programming Language :: Python :: 3.15" in str(caught.value)
+
+
+# Every name below would be joined onto the output directory before the build: an absolute or
+# parent path, a separator, a leading dash read as an option, a control or non-ASCII character,
+# or a name longer than a file name may be. Built with chr() so the source holds no escapes.
+_BAD_NAMES = [
+    "/abs",
+    "../x",
+    "a/b",
+    "a" + chr(0x5C) + "b",
+    "-x",
+    " ",
+    "a" + chr(0) + "b",
+    "a" + chr(0x1B) + "b",
+    "na" + chr(0xEF) + "ve",
+    "x" * 300,
+]
+_BAD_NAME_IDS = ["absolute", "parent", "slash", "backslash", "dash", "space", "nul", "esc", "non-ascii", "300-chars"]
+_NAME_RULE = (
+    "is not a plain file name: it must start with a letter or digit, hold only letters, digits "
+    "and . _ + -, and be at most 64 characters"
+)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("name", _BAD_NAMES, ids=_BAD_NAME_IDS)
+def test_a_table_entry_that_is_not_a_plain_file_name_is_refused(name: str) -> None:
+    with pytest.raises(ConfigurationError) as caught:
+        load_nuitka_project({"nuitka": {"targets": _WINDOWS, "entry": name}}, scripts={name: "mytool.cli:main"})
+
+    assert str(caught.value) == f"[tool.bmk.nuitka]: entry {name!r} {_NAME_RULE}"
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("name", _BAD_NAMES, ids=_BAD_NAME_IDS)
+def test_an_executables_entry_that_is_not_a_plain_file_name_is_refused(name: str) -> None:
+    scripts = {"mytool": "mytool.cli:main", name: "mytool.cli:main"}
+    table = {"targets": _WINDOWS, "executables": [{"entry": "mytool"}, {"entry": name}]}
+
+    with pytest.raises(ConfigurationError) as caught:
+        load_nuitka_project({"nuitka": table}, scripts=scripts)
+
+    assert str(caught.value) == f"[tool.bmk.nuitka] executables: entry {name!r} {_NAME_RULE}"
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("name", _BAD_NAMES, ids=_BAD_NAME_IDS)
+def test_a_first_console_script_that_is_not_a_plain_file_name_is_refused(name: str) -> None:
+    with pytest.raises(ConfigurationError) as caught:
+        load_nuitka_project({"nuitka": {"targets": _WINDOWS}}, scripts={name: "mytool.cli:main"})
+
+    assert str(caught.value) == f"[tool.bmk.nuitka]: the first [project.scripts] name {name!r} {_NAME_RULE}"
+
+
+@pytest.mark.os_agnostic
+def test_a_name_of_the_longest_allowed_length_resolves() -> None:
+    name = "m" * 64
+
+    assert resolve_entry(name, scripts={name: "mytool.cli:main"}) == (name, "mytool.cli:main")

@@ -373,3 +373,32 @@ def test_a_failure_names_its_executable_when_the_run_builds_several(tmp_path: Pa
         ("mytool", "linux-x86_64-debian"),
         ("mytoolw", "linux-x86_64-debian"),
     ]
+
+
+@pytest.mark.os_agnostic
+def test_a_script_name_that_is_a_path_outside_the_project_is_refused_before_any_file_is_touched(
+    tmp_path: Path,
+) -> None:
+    """The production builder joins the name onto the output directory and clears that path first.
+
+    The second executable has its own Nuitka argument so its build cannot come from the first's
+    cache entry and skip the production builder this test is about.
+    """
+    victim = tmp_path / "outside" / "victim.txt"
+    victim.parent.mkdir()
+    victim.write_bytes(b"keep me")
+    pyproject = _PYPROJECT + (
+        f"'{victim}' = \"mytool.cli:main\"\n\n"
+        "[tool.bmk.nuitka]\n"
+        'targets = ["linux-x86_64-manylinux"]\n'
+        f'executables = [{{ entry = "mytool" }}, {{ entry = \'{victim}\', nuitka-args = ["--lto=no"] }}]\n'
+    )
+    project = _repo(tmp_path / "proj", pyproject=pyproject)
+    docker = _FakeDocker()
+    machine = Machine(docker=True, uv_binary=project / "uv", docker_runner=docker)
+
+    with pytest.raises(RefusalError, match="is not a plain file name"):
+        build_exe(project, BuildExeOptions(), sections=_NO_WINDOWS, out=io.StringIO(), machine=machine)
+
+    assert victim.read_bytes() == b"keep me"
+    assert docker.builds == []

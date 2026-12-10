@@ -34,7 +34,7 @@ from pydantic import (
 )
 
 from bmk.domain.errors import ConfigurationError, RefusalError
-from bmk.domain.exe_target import ExeTarget
+from bmk.domain.exe_target import ExeTarget, entry_name_problem
 
 if TYPE_CHECKING:
     from pydantic_core import ErrorDetails
@@ -301,7 +301,8 @@ def resolve_entry(entry: str, *, scripts: Mapping[str, str], where: str = "--ent
 
     Raises:
         ConfigurationError: The project declares no console script, the name is not one of
-            them, or its value is not a plain ``module:function`` the launcher can import.
+            them or not a plain file name (it names the executable's files), or its value is
+            not a plain ``module:function`` the launcher can import.
 
     Example:
         >>> resolve_entry("", scripts={"tool": "pkg.cli:main"})
@@ -313,6 +314,12 @@ def resolve_entry(entry: str, *, scripts: Mapping[str, str], where: str = "--ent
     if name not in scripts:
         known = ", ".join(repr(key) for key in scripts)
         raise ConfigurationError(f"{where}: entry {name!r} is not in [project.scripts] (declared: {known})")
+    # Every route to a build passes here (the table's entry, each executables item, --entry and
+    # the first script), and the builders use the name as a path, so it is checked before any.
+    problem = entry_name_problem(name)
+    if problem is not None:
+        which = f"entry {name!r}" if entry else f"the first [project.scripts] name {name!r}"
+        raise ConfigurationError(f"{where}: {which} {problem}")
     value = scripts[name].strip()
     if _ENTRY_POINT.fullmatch(value) is None:
         raise ConfigurationError(

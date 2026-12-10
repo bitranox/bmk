@@ -320,3 +320,40 @@ def test_a_version_bmk_will_not_release_is_refused_before_anything_builds(versio
             settings=NuitkaSettings(),
             paths=_ALL_PATHS,
         )
+
+
+def _scripts_config(scripts: dict[str, str]) -> PyprojectConfig:
+    return PyprojectConfig.model_validate(
+        {"project": {"name": "mytool", "version": "1.2.3", "classifiers": _CLASSIFIERS, "scripts": scripts}}
+    )
+
+
+_BAD_NAMES = ["/abs", "../x", "a/b", "a" + chr(0x5C) + "b", "-x", " ", "a" + chr(0) + "b", "x" * 300]
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    "name", _BAD_NAMES, ids=["abs", "parent", "slash", "backslash", "dash", "space", "nul", "long"]
+)
+def test_an_entry_option_that_is_not_a_plain_file_name_is_refused(name: str) -> None:
+    config = _scripts_config({"mytool": "mytool.cli:main", name: "mytool.cli:main"})
+
+    with pytest.raises(ConfigurationError, match=r"^--entry: entry .* is not a plain file name"):
+        plan_build(
+            config, requested=("windows-x86_64",), entry=name, dirty=False, settings=NuitkaSettings(), paths=_ALL_PATHS
+        )
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    "name", _BAD_NAMES, ids=["abs", "parent", "slash", "backslash", "dash", "space", "nul", "long"]
+)
+def test_a_first_script_without_the_table_that_is_not_a_plain_file_name_is_refused(name: str) -> None:
+    config = _scripts_config({name: "mytool.cli:main"})
+
+    with pytest.raises(
+        ConfigurationError, match=r"^--entry: the first \[project\.scripts\] name .* is not a plain file"
+    ):
+        plan_build(
+            config, requested=("windows-x86_64",), entry="", dirty=False, settings=NuitkaSettings(), paths=_ALL_PATHS
+        )
