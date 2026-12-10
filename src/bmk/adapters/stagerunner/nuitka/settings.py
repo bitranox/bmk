@@ -221,7 +221,8 @@ class _ExecutableTable(BaseModel):
 class _ProjectTable(BaseModel):
     """The table as written; an unknown key is refused so a misspelt one cannot hide."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
+    # No populate_by_name: written as TOML only, so nuitka_args is a misspelling, not a field.
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     targets: Annotated[tuple[ExeTarget, ...], BeforeValidator(_target_list), Field(min_length=1)]
     entry: str = ""
@@ -537,9 +538,9 @@ _TYPE_WORDS = {
 }
 
 
-def _keys(model: type[BaseModel]) -> str:
+def _keys(model: type[BaseModel]) -> tuple[str, ...]:
     """The keys ``model`` reads, as written in TOML, for a refusal of an unknown one."""
-    return ", ".join(field.alias or name for name, field in model.model_fields.items())
+    return tuple(field.alias or name for name, field in model.model_fields.items())
 
 
 _TABLE_KEYS = _keys(_ProjectTable)
@@ -564,7 +565,22 @@ def _bound_words(item: ErrorDetails) -> str | None:
             return None
 
 
-def _reason(item: ErrorDetails, *, known: str) -> str:
+def _unknown_key(key: str | int, *, known: tuple[str, ...]) -> str:
+    """Why ``key`` is refused: the key it spells with underscores, else the keys read here.
+
+    Example:
+        >>> _unknown_key("nuitka_args", known=("entry", "nuitka-args"))
+        'unknown key; use nuitka-args'
+        >>> _unknown_key("args", known=("entry", "nuitka-args"))
+        'unknown key (known here: entry, nuitka-args)'
+    """
+    dashed = str(key).replace("_", "-")
+    if dashed in known:
+        return f"unknown key; use {dashed}"
+    return f"unknown key (known here: {', '.join(known)})"
+
+
+def _reason(item: ErrorDetails, *, known: tuple[str, ...]) -> str:
     """Why the value at ``item`` is refused, in bmk's words; only bmk's own validators' text is kept."""
     kind = item["type"]
     if kind == "value_error":
@@ -574,13 +590,13 @@ def _reason(item: ErrorDetails, *, known: str) -> str:
     if kind == "missing":
         return "must be set"
     if kind == "extra_forbidden":
-        return f"unknown key (known here: {known})"
+        return _unknown_key(item["loc"][-1], known=known)
     # Any refusal not named above still never shows the library's text: it names its own models
     # and internal tags, which a project cannot act on.
     return _bound_words(item) or f"cannot be {_kind(item['input'])} here"
 
 
-def _problem(prefix: str, item: ErrorDetails, *, known: str, item_known: str = "") -> str:
+def _problem(prefix: str, item: ErrorDetails, *, known: tuple[str, ...], item_known: tuple[str, ...] = ()) -> str:
     """One refusal line, ``<prefix>.<key>[<index>]: <reason>``, never echoing a library's internals.
 
     A list index stays in the key (``executables[1].nuitka-args``), so a refusal in one item of

@@ -186,7 +186,7 @@ _WINDOWS = ["windows-x86_64"]
         ),
         (
             {"targets": _WINDOWS, "executables": [{"entry": "mytool", "nuitka_args": ["--lto=no"]}]},
-            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables[0].nuitka_args: unknown key (known here: entry, nuitka-args)",
+            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables[0].nuitka_args: unknown key; use nuitka-args",
         ),
         (
             {"targets": _WINDOWS, "executables": [{"entry": "mytool", "nuitka-args": ["--output-filename=x"]}]},
@@ -206,7 +206,7 @@ _WINDOWS = ["windows-x86_64"]
         "item-not-a-table",
         "item-without-entry",
         "item-empty-entry",
-        "item-unknown-key",
+        "item-underscore-key",
         "item-reserved-flag",
         "item-unknown-entry",
     ],
@@ -246,6 +246,76 @@ def test_a_refusal_in_a_later_item_names_that_item(item: dict[str, Any], message
         load_nuitka_project({"nuitka": {"targets": _WINDOWS, "executables": [*_ITEM_TWO, item]}}, scripts=_TWO_SCRIPTS)
 
     assert str(caught.value) == message
+
+
+#: Every key the table and an executables item read with a dash, and a value each accepts.
+_DASHED_KEYS: list[tuple[str, str, object]] = [
+    ("table", "nuitka-args", ["--lto=no"]),
+    ("table", "include-package-data", False),
+    ("item", "nuitka-args", ["--lto=no"]),
+]
+
+
+def _with_key(where: str, key: str, value: object) -> dict[str, Any]:
+    if where == "table":
+        return {"targets": _WINDOWS, key: value}
+    return {"targets": _WINDOWS, "executables": [{"entry": "mytool", key: value}]}
+
+
+@pytest.mark.os_agnostic
+def test_the_dashed_keys_listed_here_are_every_dashed_key_bmk_reads() -> None:
+    """The cases below cover every dashed key of the table and of an item, so none is left out."""
+    item_keys = "entry, nuitka-args"
+    table = sorted(key for key in _TABLE_KEYS.split(", ") if "-" in key)
+    item = sorted(key for key in item_keys.split(", ") if "-" in key)
+
+    assert sorted(key for where, key, _ in _DASHED_KEYS if where == "table") == table
+    assert sorted(key for where, key, _ in _DASHED_KEYS if where == "item") == item
+    with pytest.raises(ConfigurationError, match=rf"known here: {item_keys}\)$"):
+        load_nuitka_project({"nuitka": _with_key("item", "bogus", 1)}, scripts=_TWO_SCRIPTS)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("where", "key", "value"), _DASHED_KEYS, ids=[f"{where}-{key}" for where, key, _ in _DASHED_KEYS]
+)
+def test_the_python_spelling_of_a_dashed_key_is_refused_naming_the_dashed_one(
+    where: str, key: str, value: object
+) -> None:
+    written = key.replace("-", "_")
+    path = "tool.bmk.nuitka." if where == "table" else "tool.bmk.nuitka.executables[0]."
+
+    with pytest.raises(ConfigurationError) as caught:
+        load_nuitka_project({"nuitka": _with_key(where, written, value)}, scripts=_TWO_SCRIPTS)
+
+    assert str(caught.value) == f"[tool.bmk.nuitka]: {path}{written}: unknown key; use {key}"
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("table", "message"),
+    [
+        (
+            {"targets": _WINDOWS, "include-package_data": False},
+            "tool.bmk.nuitka.include-package_data: unknown key; use include-package-data",
+        ),
+        (
+            {"targets": _WINDOWS, "nuitka-args": ["--lto=no"], "nuitka_args": ["--jobs=4"]},
+            "tool.bmk.nuitka.nuitka_args: unknown key; use nuitka-args",
+        ),
+        (
+            {"targets": _WINDOWS, "executables": [{"entry": "mytool", "nuitka-args": [], "nuitka_args": ["--jobs=4"]}]},
+            "tool.bmk.nuitka.executables[0].nuitka_args: unknown key; use nuitka-args",
+        ),
+    ],
+    ids=["a-mixed-spelling", "beside-the-dashed-key", "beside-the-dashed-key-in-an-item"],
+)
+def test_any_underscore_spelling_is_refused_also_beside_the_dashed_key(table: dict[str, Any], message: str) -> None:
+    """A mixed spelling is refused too, and one written beside the right key is not dropped silently."""
+    with pytest.raises(ConfigurationError) as caught:
+        load_nuitka_project({"nuitka": table}, scripts=_TWO_SCRIPTS)
+
+    assert str(caught.value) == f"[tool.bmk.nuitka]: {message}"
 
 
 @pytest.mark.os_agnostic

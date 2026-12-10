@@ -344,7 +344,9 @@ without a console.
 Unlike the rest of this page, this table is strict: an unknown or misspelt key, a malformed value
 or an unknown target is refused (`bmk build-exe` exits 78, `make release` stops before it pushes)
 instead of being ignored, because a key nobody
-reads would silently ship a release without the executable it asked for.
+reads would silently ship a release without the executable it asked for. Its keys are written with
+dashes: a key the table or an item reads, spelt with underscores (`nuitka_args`,
+`include_package_data`), is refused with the dashed key to use instead.
 
 The project must also declare the classifier of the Python the executables are compiled on,
 `Programming Language :: Python :: 3.15` by default (bmk's `nuitka.python`), and its

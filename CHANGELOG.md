@@ -27,6 +27,11 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   never prunes the tree a run just built. A build copied from the cache counts as use, and two
   commits with the same tree share one place. The cache key now includes the executable's name, so
   the first clean build after updating bmk compiles afresh.
+- `[tool.bmk.nuitka]` refuses a key written with underscores, at the top of the table as in an
+  `executables` item, and names the dashed key to use (`tool.bmk.nuitka.nuitka_args: unknown key;
+  use nuitka-args`). Since 3.37.0 the top of the table also took `nuitka_args` and
+  `include_package_data`, while an item refused `nuitka_args`; a project that writes either key
+  with underscores must rename it to `nuitka-args` or `include-package-data`.
 
 ### Fixed
 
