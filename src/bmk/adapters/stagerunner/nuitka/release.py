@@ -3,7 +3,7 @@
 ``make release`` (and ``ship``, through it) runs this stage first. For a project with a
 ``[tool.bmk.nuitka]`` table it requires gh (the executables are attached to the GitHub release),
 a clean tree (untracked files count, since the build copies them), and a test-all pass for that
-tree, then builds every target of the table into ``<git common dir>/bmk/nuitka/release`` and
+tree, then builds every executable of the table for every target into ``<git common dir>/bmk/nuitka/release`` and
 stages the manifest beside them (:mod:`.staged`). A target that fails stops the release before
 anything is pushed or tagged. A project without the table passes the stage untouched.
 
@@ -67,8 +67,9 @@ class ReleaseBuildAction:
             sink.write(f"[release] {exc}\n[release] nothing was pushed or tagged\n")
             return 1
         if outcome.report.failed:
+            several = len(outcome.plan.executables) > 1
             for failure in outcome.report.failed:
-                sink.write(f"[release] {failure.target.name} failed: {failure.problem}\n")
+                sink.write(f"[release] {failure.label(several=several)} failed: {failure.problem}\n")
                 sink.write("".join(f"[release]   | {line}\n" for line in failure.tail))
             sink.write("[release] nothing was pushed or tagged\n")
             return 1

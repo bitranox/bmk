@@ -23,7 +23,7 @@ from bmk.adapters.stagerunner.model import StageContext
 from bmk.adapters.stagerunner.nuitka.command import Machine
 from bmk.adapters.stagerunner.nuitka.release import ReleaseBuildAction
 from bmk.adapters.stagerunner.nuitka.result import BuildResult, measure
-from bmk.adapters.stagerunner.nuitka.staged import ReleaseAssetsError, read_staged, release_staging_dir
+from bmk.adapters.stagerunner.nuitka.staged import ReleaseAssetsError, read_staged, release_notes, release_staging_dir
 from bmk.adapters.stagerunner.output import CapturingSink
 from bmk.domain.enums import ToolOutputFormat
 
@@ -42,6 +42,11 @@ classifiers = ["Programming Language :: Python :: 3.15"]
 mytool = "mytool.cli:main"
 """
 _TABLE = '\n[tool.bmk.nuitka]\ntargets = ["linux-x86_64-manylinux", "linux-x86_64-debian"]\n'
+_TWO_EXECUTABLES = (
+    _PYPROJECT.replace('mytool = "mytool.cli:main"\n', 'mytool = "mytool.cli:main"\nmytoolw = "mytool.cli:main"\n')
+    + _TABLE
+    + 'executables = [{ entry = "mytool" }, { entry = "mytoolw", nuitka-args = ["--windows-console-mode=disable"] }]\n'
+)
 _MANYLINUX = "mytool-1.2.3-linux-x86_64-glibc2.28"
 _DEBIAN = "mytool-1.2.3-linux-x86_64-glibc2.41"
 
@@ -66,10 +71,11 @@ class _FakeBuilder:
         return BuildResult(ok=True, path=binary, glibc=glibc, size=size, sha256=sha256)
 
 
-def _project(root: Path, run_git: Callable[..., None], *, table: bool = True) -> Path:
+def _project(root: Path, run_git: Callable[..., None], *, table: bool = True, pyproject: str = "") -> Path:
     (root / "src" / "mytool").mkdir(parents=True)
     (root / "src" / "mytool" / "cli.py").write_text("def main(): pass\n", encoding="utf-8")
-    (root / "pyproject.toml").write_text(_PYPROJECT + (_TABLE if table else ""), encoding="utf-8")
+    text = pyproject or _PYPROJECT + (_TABLE if table else "")
+    (root / "pyproject.toml").write_text(text, encoding="utf-8")
     run_git("add", "-A")
     run_git("commit", "-q", "-m", "init")
     return root
@@ -198,6 +204,57 @@ def test_a_failed_target_stops_the_release_and_stages_no_manifest(
         "[release] nothing was pushed or tagged\n"
     )
     assert not (staging / "release.json").exists()
+
+
+@pytest.mark.os_agnostic
+def test_the_stage_builds_every_executable_for_every_target_into_one_manifest(
+    tmp_path: Path, git_project: Callable[..., None]
+) -> None:
+    project = _project(tmp_path, git_project, pyproject=_TWO_EXECUTABLES)
+    _passed_test_all(project)
+    window_manylinux = _MANYLINUX.replace("mytool-", "mytoolw-")
+    window_debian = _DEBIAN.replace("mytool-", "mytoolw-")
+    files = [_MANYLINUX, _DEBIAN, window_manylinux, window_debian]
+
+    code, printed = _run_stage(project, _FakeBuilder())
+
+    staging = release_staging_dir(project)
+    assert staging is not None
+    assert code == 0
+    assert printed == f"[release] built the executables for 1.2.3: {', '.join(files)}\n"
+    manifest = json.loads((staging / "release.json").read_text(encoding="utf-8"))
+    assert sorted(manifest) == ["assets", "tree", "version"]
+    assert [sorted(asset) for asset in manifest["assets"]] == [["file", "note", "sha256", "size", "target"]] * 4
+    assert [(asset["file"], asset["target"]) for asset in manifest["assets"]] == [
+        (_MANYLINUX, "linux-x86_64-manylinux"),
+        (_DEBIAN, "linux-x86_64-debian"),
+        (window_manylinux, "linux-x86_64-manylinux"),
+        (window_debian, "linux-x86_64-debian"),
+    ]
+    staged = read_staged(project, version="1.2.3")
+    assert staged is not None
+    assert staged[1] == [*(staging / name for name in files), staging / "SHA256SUMS"]
+    notes = release_notes("v1.2.3", staged[0]).splitlines()
+    assert [line.split("`")[1] for line in notes if line.startswith("- ")] == files
+
+
+@pytest.mark.os_agnostic
+def test_a_failed_build_names_its_executable_when_the_release_builds_several(
+    tmp_path: Path, git_project: Callable[..., None]
+) -> None:
+    project = _project(tmp_path, git_project, pyproject=_TWO_EXECUTABLES)
+    _passed_test_all(project)
+
+    code, printed = _run_stage(project, _FakeBuilder(failing=("linux-x86_64-debian",)))
+
+    assert code == 1
+    assert printed == (
+        "[release] mytool linux-x86_64-debian failed: compiler exploded\n"
+        "[release]   | cc: error\n"
+        "[release] mytoolw linux-x86_64-debian failed: compiler exploded\n"
+        "[release]   | cc: error\n"
+        "[release] nothing was pushed or tagged\n"
+    )
 
 
 # ---------------------------------------------------------------------------
