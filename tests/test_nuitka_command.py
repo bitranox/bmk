@@ -46,7 +46,7 @@ classifiers = ["Programming Language :: Python :: 3.15"]
 
 [project.scripts]
 mytool = "mytool.cli:main"
-mytoolw = "mytool.cli:main"
+mytoolw = "mytool.gui:main"
 
 [tool.bmk.nuitka]
 targets = ["linux-x86_64-manylinux"]
@@ -64,6 +64,7 @@ _WINDOW = "--windows-console-mode=disable"
 def _repo(root: Path, *, pyproject: str = _PYPROJECT) -> Path:
     (root / "src" / "mytool").mkdir(parents=True)
     (root / "src" / "mytool" / "cli.py").write_text("def main(): pass\n", encoding="utf-8")
+    (root / "src" / "mytool" / "gui.py").write_text("def main(): pass\n", encoding="utf-8")
     (root / "pyproject.toml").write_text(pyproject, encoding="utf-8")
     (root / ".gitignore").write_text("dist/\n", encoding="utf-8")
     _git(root, "init", "-q")
@@ -349,7 +350,7 @@ def test_each_executable_is_built_with_its_own_arguments_and_cached_apart(tmp_pa
 
     assert docker.builds == [
         ("mytool", "mytool.cli:main", (_DATA, _SHARED)),
-        ("mytoolw", "mytool.cli:main", (_DATA, _SHARED, _WINDOW)),
+        ("mytoolw", "mytool.gui:main", (_DATA, _SHARED, _WINDOW)),
     ]
     assert len(list((project / ".git" / "bmk" / "nuitka" / "cache").iterdir())) == 2
 
@@ -370,6 +371,25 @@ def test_each_executable_of_a_target_builds_in_a_container_of_its_own(tmp_path: 
 
 
 @pytest.mark.os_agnostic
+def test_the_entry_option_builds_one_listed_executable_with_its_own_arguments(tmp_path: Path) -> None:
+    project = _repo(tmp_path / "proj", pyproject=_TWO_EXECUTABLES)
+    docker = _FakeDocker()
+    machine = Machine(docker=True, uv_binary=project / "uv", docker_runner=docker)
+    out = io.StringIO()
+
+    code = build_exe(project, BuildExeOptions(entry="mytoolw"), sections=_NO_WINDOWS, out=out, machine=machine)
+
+    manifest = orjson.loads(out.getvalue())
+    assert code == 0
+    assert (manifest["entry"], manifest["entries"]) == ("mytoolw", ["mytoolw"])
+    assert [(a["entry"], Path(a["file"]).name) for a in manifest["assets"]] == [
+        ("mytoolw", "mytoolw-1.2.3-linux-x86_64-glibc2.28")
+    ]
+    assert docker.builds == [("mytoolw", "mytool.gui:main", (_DATA, _SHARED, _WINDOW))]
+    assert len(list((project / ".git" / "bmk" / "nuitka" / "cache").iterdir())) == 1
+
+
+@pytest.mark.os_agnostic
 def test_a_failure_names_its_executable_when_the_run_builds_several(tmp_path: Path) -> None:
     project = _repo(tmp_path / "proj", pyproject=_TWO_EXECUTABLES)
     requested = ("linux-x86_64-manylinux", "linux-x86_64-debian")
@@ -381,6 +401,10 @@ def test_a_failure_names_its_executable_when_the_run_builds_several(tmp_path: Pa
     lines = printed.splitlines()
     assert code == 1
     assert [line.split()[1] for line in lines[:2]] == ["linux-x86_64-manylinux", "linux-x86_64-manylinux"]
+    assert [Path(line.split()[2]).name for line in lines[:2]] == [
+        "mytool-1.2.3-linux-x86_64-glibc2.28",
+        "mytoolw-1.2.3-linux-x86_64-glibc2.28",
+    ]
     assert lines[2:] == [
         f"FAILED  {'mytool linux-x86_64-debian':<32} compiler exploded",
         "        | cc: error",

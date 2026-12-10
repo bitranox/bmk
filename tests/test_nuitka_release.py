@@ -52,7 +52,7 @@ _DEBIAN = "mytool-1.2.3-linux-x86_64-glibc2.41"
 
 
 class _FakeBuilder:
-    """Writes ``<out>/<name>`` holding the target name; fails the targets it is told to."""
+    """Writes ``<out>/<name>`` holding the executable's and the target's name; fails the targets it is told to."""
 
     def __init__(self, *, failing: tuple[str, ...] = ()) -> None:
         self.failing = failing
@@ -65,7 +65,7 @@ class _FakeBuilder:
             return BuildResult(ok=False, problem="compiler exploded", tail=("cc: error",))
         out_dir.mkdir(parents=True, exist_ok=True)
         binary = out_dir / name
-        binary.write_bytes(target.name.encode())
+        binary.write_bytes(f"{name} {target.name}".encode())
         size, sha256 = measure(binary)
         glibc = "2.28" if target.name.endswith("manylinux") else "2.41"
         return BuildResult(ok=True, path=binary, glibc=glibc, size=size, sha256=sha256)
@@ -234,6 +234,12 @@ def test_the_stage_builds_every_executable_for_every_target_into_one_manifest(
     staged = read_staged(project, version="1.2.3")
     assert staged is not None
     assert staged[1] == [*(staging / name for name in files), staging / "SHA256SUMS"]
+    assert [(staging / name).read_bytes() for name in files] == [
+        b"mytool linux-x86_64-manylinux",
+        b"mytool linux-x86_64-debian",
+        b"mytoolw linux-x86_64-manylinux",
+        b"mytoolw linux-x86_64-debian",
+    ]
     notes = release_notes("v1.2.3", staged[0]).splitlines()
     assert [line.split("`")[1] for line in notes if line.startswith("- ")] == files
 
