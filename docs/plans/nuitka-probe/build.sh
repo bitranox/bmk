@@ -38,12 +38,12 @@ module=${entry%%:*}
 func=${entry#*:}
 printf 'import sys\nfrom %s import %s\nsys.exit(%s())\n' "$module" "$func" "$func" >/tmp/launcher.py
 /tmp/venv/bin/python -m nuitka --version | head -1 | sed 's/^/PROBE nuitka /'
-/tmp/venv/bin/python -m nuitka --mode=onefile --assume-yes-for-downloads \
-    --output-dir=/tmp/build --output-filename="$name" /tmp/launcher.py >/tmp/nuitka.log 2>&1 || {
+if ! /tmp/venv/bin/python -m nuitka --mode=onefile --assume-yes-for-downloads \
+    --output-dir=/tmp/build --output-filename="$name" /tmp/launcher.py >/tmp/nuitka.log 2>&1; then
     echo "PROBE BUILD FAILED"
     tail -40 /tmp/nuitka.log
     exit 1
-}
+fi
 end=$(date +%s)
 echo "PROBE build seconds $((end - start))"
 ls -l "/tmp/build/$name" | awk '{print "PROBE size", $5}'
