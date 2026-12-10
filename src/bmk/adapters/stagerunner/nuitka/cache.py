@@ -11,12 +11,14 @@ executables of one entry point are two different binaries.
 
 Layout: ``<cache root>/<tree hash prefix>-<settings digest>/<target>/`` holds the binary and its
 ``facts.json``, written last, so an entry a crash cut short has no facts and reads as a miss. A
-hit is measured again and used only when its size and SHA-256 still match the facts.
+hit is measured again and used only when its size and SHA-256 still match the facts. A tree has
+one entry per executable; pruning keeps whole trees, so a re-run of the same commit finds every
+executable it built.
 
 Contents:
     * :class:`CachedBuilder` - a :class:`~.run.TargetBuilder` that reuses a cached binary.
     * :func:`cache_key` - the entry name for a tree and the settings.
-    * :func:`prune_cache` - keep the newest entries, delete the rest.
+    * :func:`prune_cache` - keep the trees used last, every entry of each, and delete the rest.
 """
 
 from __future__ import annotations
@@ -43,7 +45,10 @@ if TYPE_CHECKING:
 __all__ = ["CachedBuilder", "cache_key", "prune_cache"]
 
 _FACTS = "facts.json"
+#: How many trees the cache keeps; one tree holds one entry per executable.
 _KEEP = 4
+#: How much of the tree hash starts a key, and so names the tree an entry belongs to.
+_TREE_PREFIX = 12
 
 
 class _Facts(BaseModel):
@@ -92,7 +97,7 @@ def cache_key(
         "nuitka_args": list(nuitka_args),
     }
     digest = hashlib.sha256(orjson.dumps(shaping, option=orjson.OPT_SORT_KEYS)).hexdigest()
-    return f"{tree[:12]}-{digest[:16]}"
+    return f"{tree[:_TREE_PREFIX]}-{digest[:16]}"
 
 
 @dataclass(frozen=True)
@@ -152,15 +157,45 @@ def _store(slot: Path, result: BuildResult, binary: Path) -> None:
     pending.replace(slot / _FACTS)
 
 
-def prune_cache(cache_root: Path, *, keep: int = _KEEP) -> None:
-    """Keep the ``keep`` entries used last (by mtime) and delete the others.
+def prune_cache(cache_root: Path, *, current_tree: str = "", keep: int = _KEEP) -> None:
+    """Keep the ``keep`` trees used last, each with every entry it has, and delete the others.
+
+    An entry belongs to the tree its key starts with (the text before the first ``-``). A tree
+    counts as used when its most recently used entry was; ``current_tree``'s entries are the
+    ones the run just used and always stay, whatever their timestamps say.
 
     Args:
         cache_root: The directory holding the entries; absent is fine.
-        keep: How many entries stay.
+        current_tree: The tree hash of the clean tree the run built, whose entries always stay;
+            empty protects none.
+        keep: How many trees stay, the current one included.
+
+    Example:
+        >>> import os, tempfile
+        >>> from pathlib import Path
+        >>> root = Path(tempfile.mkdtemp())
+        >>> for age, key in enumerate(["a-1", "a-2", "b-1", "c-1"]):
+        ...     (root / key).mkdir()
+        ...     os.utime(root / key, (1_000 + age, 1_000 + age))
+        >>> prune_cache(root, keep=2)
+        >>> sorted(p.name for p in root.iterdir())
+        ['b-1', 'c-1']
+        >>> prune_cache(root, current_tree="b", keep=1)
+        >>> sorted(p.name for p in root.iterdir())
+        ['b-1']
+        >>> shutil.rmtree(root)
     """
     if not cache_root.is_dir():
         return
-    entries = sorted((p for p in cache_root.iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime, reverse=True)
-    for stale in entries[keep:]:
-        shutil.rmtree(stale, ignore_errors=True)
+    trees: dict[str, list[Path]] = {}
+    for entry in (p for p in cache_root.iterdir() if p.is_dir()):
+        trees.setdefault(entry.name.partition("-")[0], []).append(entry)
+    current = current_tree[:_TREE_PREFIX]
+    newest_first = sorted(
+        trees,
+        key=lambda tree: (bool(current) and tree == current, max(entry.stat().st_mtime for entry in trees[tree])),
+        reverse=True,
+    )
+    for stale in newest_first[keep:]:
+        for entry in trees[stale]:
+            shutil.rmtree(entry, ignore_errors=True)

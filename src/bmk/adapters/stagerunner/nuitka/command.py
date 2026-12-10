@@ -216,7 +216,7 @@ def build_targets(
         plan, project_dir=project_dir, work_root=work_root, out_dir=request.out_dir, builder=builder, run_id=run_id
     )
     if tree is not None:
-        prune_cache(cache_root)
+        prune_cache(cache_root, current_tree=tree)
     return BuildOutcome(plan=plan, report=report, tree=tree or "")
 
 

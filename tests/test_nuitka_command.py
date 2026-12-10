@@ -434,3 +434,29 @@ def test_two_executables_of_one_entry_point_are_built_and_cached_apart(tmp_path:
     assert [name for name, _, _ in docker.builds] == ["mytool", "mytoolw"]
     assert (dist / "mytoolw-1.2.3-linux-x86_64-glibc2.28").read_bytes() == f"mytoolw {_DATA}".encode()
     assert len(list((project / ".git" / "bmk" / "nuitka" / "cache").iterdir())) == 2
+
+
+_FIVE_EXECUTABLES = (
+    '[project]\nname = "mytool"\nversion = "1.2.3"\n'
+    'classifiers = ["Programming Language :: Python :: 3.15"]\n\n[project.scripts]\n'
+    + "".join(f'tool{n} = "mytool.cli:main"\n' for n in range(5))
+    + '\n[tool.bmk.nuitka]\ntargets = ["linux-x86_64-manylinux"]\nexecutables = ['
+    + ", ".join(f'{{ entry = "tool{n}" }}' for n in range(5))
+    + "]\n"
+)
+
+
+@pytest.mark.os_agnostic
+def test_building_the_same_commit_of_five_executables_again_compiles_nothing(tmp_path: Path) -> None:
+    """Pruning after the first run must not drop an entry that run just filled."""
+    project = _repo(tmp_path / "proj", pyproject=_FIVE_EXECUTABLES)
+    docker = _FakeDocker()
+    machine = Machine(docker=True, uv_binary=project / "uv", docker_runner=docker)
+
+    first = build_exe(project, BuildExeOptions(), sections=_NO_WINDOWS, out=io.StringIO(), machine=machine)
+    built_first = len(docker.builds)
+    second = build_exe(project, BuildExeOptions(), sections=_NO_WINDOWS, out=io.StringIO(), machine=machine)
+
+    assert (first, second) == (0, 0)
+    assert built_first == 5
+    assert docker.builds[built_first:] == []

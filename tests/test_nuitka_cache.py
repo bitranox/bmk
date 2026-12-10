@@ -184,3 +184,33 @@ def test_a_hit_counts_as_use_for_pruning(tmp_path: Path) -> None:
 
     assert (root / "old").is_dir()
     assert not (root / "n0").exists()
+
+
+@pytest.mark.os_agnostic
+def test_pruning_keeps_the_trees_used_last_with_every_executable_s_entry(tmp_path: Path) -> None:
+    """One tree has one entry per executable; a kept tree keeps all of them."""
+    root = tmp_path / "cache"
+    for age, tree in enumerate(["t0", "t1", "t2", "t3", "t4"]):
+        for executable in ("e0", "e1"):
+            entry = root / f"{tree * 6}-{executable}"
+            entry.mkdir(parents=True)
+            stamp = 1_000_000 + 10 * age + (executable == "e1")
+            os.utime(entry, (stamp, stamp))
+
+    prune_cache(root)
+
+    kept = sorted(p.name for p in root.iterdir())
+    assert kept == [f"{tree * 6}-{executable}" for tree in ("t1", "t2", "t3", "t4") for executable in ("e0", "e1")]
+
+
+@pytest.mark.os_agnostic
+def test_pruning_never_deletes_the_tree_the_run_used(tmp_path: Path) -> None:
+    root = tmp_path / "cache"
+    current = "c" * 40
+    for age, name in enumerate([f"{current[:12]}-e0", "t1-e0", "t2-e0", "t3-e0", "t4-e0"]):
+        (root / name).mkdir(parents=True)
+        os.utime(root / name, (1_000_000 + age, 1_000_000 + age))
+
+    prune_cache(root, current_tree=current)
+
+    assert sorted(p.name for p in root.iterdir()) == ["cccccccccccc-e0", "t2-e0", "t3-e0", "t4-e0"]
