@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import sys
 from dataclasses import dataclass, field
+from pathlib import PurePath
 from typing import TYPE_CHECKING
 
 import pytest
@@ -229,7 +230,11 @@ _WINDOWS_REFUSALS: list[tuple[dict[str, object], str]] = [
     ({"drive": "WW"}, "windows.drive: must be a drive letter and a colon such as \"W:\", not 'WW'"),
     ({"drive": 3}, "windows.drive: must be a string, not a number"),
     ({"ssh_key": 3}, "windows.ssh_key: must be a path, not a number"),
-    ({"local_share_root": "relative/dir"}, "windows.local_share_root: must be an absolute path, got 'relative/dir'"),
+    # The refusal echoes the parsed path, which Windows renders with a backslash.
+    (
+        {"local_share_root": "relative/dir"},
+        f"windows.local_share_root: must be an absolute path, got {str(PurePath('relative/dir'))!r}",
+    ),
     ({"timeout_seconds": 0}, "windows.timeout_seconds: must be at least 1, not 0"),
     ({"timeout_seconds": 86_401}, "windows.timeout_seconds: must be at most 86400, not 86401"),
     ({"timeout_seconds": True}, "windows.timeout_seconds: must be a whole number, not a boolean"),
