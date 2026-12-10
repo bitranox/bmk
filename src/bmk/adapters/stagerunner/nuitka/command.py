@@ -196,10 +196,12 @@ def build_targets(
     password = _windows_password(plan, windows.settings, work_root)
     run_id = uuid.uuid4().hex[:12]
 
-    def production(executable: ExecutablePlan) -> TargetBuilder:
+    def production(index: int, executable: ExecutablePlan) -> TargetBuilder:
+        # Each executable's builder gets an id of its own: the id names the Linux container and
+        # the Windows agent's run directory, so two executables of one target never share either.
         return machine.builder or DispatchingBuilder(
             settings=settings,
-            run_id=run_id,
+            run_id=f"{run_id}-{index}",
             entry_point=executable.entry_point,
             sink=sink,
             nuitka_args=executable.nuitka_args,
@@ -261,7 +263,7 @@ def build_exe(
 
 def _entry_builders(
     plan: BuildPlan,
-    production: Callable[[ExecutablePlan], TargetBuilder],
+    production: Callable[[int, ExecutablePlan], TargetBuilder],
     *,
     settings: NuitkaSettings,
     tree: str | None,
@@ -269,8 +271,8 @@ def _entry_builders(
 ) -> EntryBuilders:
     """One builder per executable; for a clean tree each reads and fills its own cache entry."""
     builders: dict[str, TargetBuilder] = {}
-    for executable in plan.executables:
-        builder = production(executable)
+    for index, executable in enumerate(plan.executables):
+        builder = production(index, executable)
         if tree is not None:
             key = cache_key(
                 tree,

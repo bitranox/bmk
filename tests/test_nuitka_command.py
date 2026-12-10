@@ -94,11 +94,13 @@ class _FakeDocker:
 
     def __init__(self) -> None:
         self.builds: list[tuple[str, str, tuple[str, ...]]] = []
+        self.containers: list[str] = []
 
     def __call__(self, argv: list[str], *, container: str, timeout: float, on_line: Callable[[str], None]) -> Bounded:
         script = argv.index("sh")
         name, entry_point, args = argv[script + 3], argv[script + 4], tuple(argv[script + 6 :])
         self.builds.append((name, entry_point, args))
+        self.containers.append(container)
         mounts = [argv[at + 1] for at, arg in enumerate(argv) if arg == "-v"]
         out_dir = Path(next(m for m in mounts if m.endswith(":/out")).removesuffix(":/out"))
         (out_dir / name).write_bytes(" ".join((name, *args)).encode())
@@ -350,6 +352,21 @@ def test_each_executable_is_built_with_its_own_arguments_and_cached_apart(tmp_pa
         ("mytoolw", "mytool.cli:main", (_DATA, _SHARED, _WINDOW)),
     ]
     assert len(list((project / ".git" / "bmk" / "nuitka" / "cache").iterdir())) == 2
+
+
+@pytest.mark.os_agnostic
+def test_each_executable_of_a_target_builds_in_a_container_of_its_own(tmp_path: Path) -> None:
+    """The container name is the builder's id; one shared by two executables makes docker refuse the second."""
+    project = _repo(tmp_path / "proj", pyproject=_TWO_EXECUTABLES)
+    docker = _FakeDocker()
+    machine = Machine(docker=True, uv_binary=project / "uv", docker_runner=docker)
+
+    code = build_exe(project, BuildExeOptions(), sections=_NO_WINDOWS, out=io.StringIO(), machine=machine)
+
+    assert code == 0
+    assert [name for name, _, _ in docker.builds] == ["mytool", "mytoolw"]
+    assert len(set(docker.containers)) == 2
+    assert all(container.startswith("bmk-nuitka-") for container in docker.containers)
 
 
 @pytest.mark.os_agnostic

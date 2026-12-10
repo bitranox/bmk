@@ -13,8 +13,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   `executables = [{ entry = "mytool" }, { entry = "mytoolw", nuitka-args = ["--windows-console-mode=disable"] }]`.
   An item's own `nuitka-args` come after the table's. Each executable's files are named after its
   entry, and `make release` attaches all of them, listed in one `release.json` and one
-  `SHA256SUMS`. An unknown key in an item, an entry listed twice, an empty list and `entry` beside
-  `executables` are refused. `bmk build-exe --entry NAME` builds only that executable, with its own
+  `SHA256SUMS`. An unknown key in an item, an entry listed twice (also when the two differ only in
+  case), an empty list and `entry` beside `executables` are refused. `bmk build-exe --entry NAME` builds only that executable, with its own
   arguments when the table lists it. The `build-exe` JSON manifest adds `entries` and an `entry` on
   each asset and failure; a table without `executables` builds exactly as before. A window program
   must exit 0 on `--version` without a console, since every build runs it once as a smoke test.
@@ -43,6 +43,12 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   `[nuitka]` section is refused in bmk's words (`targets: must be a list of target names such as
   ["linux-x86_64-manylinux"], not a string`) instead of the validation library's ("Input should be
   a valid tuple").
+- `nuitka-args`, in the table and in an `executables` item, also refuse what Nuitka would read as
+  bmk's own: `--main`, `--script-name`, `--main-entry-point` and `-o`, an abbreviation of a flag
+  bmk sets (`--output-fi` is `--output-filename` to Nuitka), and a bare word or `--`, which Nuitka
+  would read as the file to compile; an empty argument and more than 256 arguments are refused
+  too. Such an argument used to reach Nuitka and override the launcher, the output file or the
+  build mode bmk set.
 
 ## [3.39.1] - 2026-12-07
 

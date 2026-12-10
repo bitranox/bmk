@@ -50,9 +50,27 @@ __all__ = [
 ]
 
 _TABLE = "[tool.bmk.nuitka]"
-# bmk decides the build's form and where it lands; a project flag for either would silently
-# fight the onefile build, the asset name or the cache, so it is refused instead.
-_RESERVED_ARGS = ("--mode", "--onefile", "--standalone", "--output-dir", "--output-filename")
+# bmk decides the build's form, where it lands and which file it compiles; a project flag for any
+# of them would silently fight the onefile build, the asset name, the cache or the launcher, so it
+# is refused instead, with why.
+_OWN_FORM = "onefile, its own output directory and file name"
+_OWN_ENTRY = "it compiles its own launcher for the entry"
+_RESERVED_ARGS = {
+    "--mode": _OWN_FORM,
+    "--onefile": _OWN_FORM,
+    "--standalone": _OWN_FORM,
+    "--output-dir": _OWN_FORM,
+    "--output-filename": _OWN_FORM,
+    "--main": _OWN_ENTRY,
+    "--script-name": _OWN_ENTRY,
+    "--main-entry-point": _OWN_ENTRY,
+}
+# Nuitka's short options (4.4.1: -h, -j, -o): -o is --output-filename, and -j and -o take a value,
+# attached (-j4) or as the next argument (-j 4).
+_RESERVED_SHORT = {"o": "--output-filename"}
+_SHORT_WITH_VALUE = frozenset("jo")
+#: The most arguments one nuitka-args list may hold, at the table and in each item.
+MAX_NUITKA_ARGS = 256
 # The launcher bmk writes is `from <module> import <function>`, so only that shape of a
 # console-script value can be built: no extras, no attribute chain after the colon.
 _ENTRY_POINT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*")
@@ -111,13 +129,67 @@ def _item_table(value: object) -> object:
     raise ValueError(msg)
 
 
+def _long_problem(arg: str) -> str | None:
+    """Why Nuitka would read the long option ``arg`` as one bmk sets, or None.
+
+    Nuitka reads an unambiguous prefix of a long option as that option (its ``_match_long_opt``),
+    and in Nuitka 4.4.1's option table no other option is a prefix of a reserved one, so a prefix
+    of a reserved name either is that option or one Nuitka refuses as ambiguous.
+    """
+    name = arg.split("=", 1)[0]
+    if name in _RESERVED_ARGS:
+        return f"{name} is set by bmk ({_RESERVED_ARGS[name]})"
+    meant = [flag for flag in _RESERVED_ARGS if flag.startswith(name)]
+    if not meant:
+        return None
+    return f"{name} abbreviates {' or '.join(meant)}, which is set by bmk ({_RESERVED_ARGS[meant[0]]})"
+
+
+def _short_problem(arg: str) -> tuple[str | None, bool]:
+    """Why the short options ``arg`` (``-j4``, ``-o``) hold one bmk sets, and whether the next argument is a value."""
+    letters = arg[1:]
+    for at, letter in enumerate(letters):
+        if letter in _RESERVED_SHORT:
+            flag = _RESERVED_SHORT[letter]
+            return f"-{letter} is {flag}, which is set by bmk ({_RESERVED_ARGS[flag]})", False
+        if letter in _SHORT_WITH_VALUE:
+            return None, at == len(letters) - 1
+    return None, False
+
+
+def _argument_problem(arg: str) -> tuple[str | None, bool]:
+    """Why ``arg`` cannot go to Nuitka, or None; and whether the next argument is its value."""
+    if not arg:
+        return "an argument must not be empty", False
+    if arg == "--":
+        return "-- ends Nuitka's options, so what follows would be read as the file to compile", False
+    if arg.startswith("--"):
+        return _long_problem(arg), False
+    if arg.startswith("-") and arg != "-":
+        return _short_problem(arg)
+    return (
+        f"{arg!r} is not a flag: Nuitka would read it as the file to compile (write a flag's value as --name=value)",
+        False,
+    )
+
+
 def _refuse_reserved(args: tuple[str, ...]) -> tuple[str, ...]:
-    """``args`` unchanged, or a refusal naming the first flag bmk sets itself."""
+    """``args`` unchanged, or a refusal naming the first argument Nuitka would read as bmk's own.
+
+    bmk passes the arguments to Nuitka before its own launcher, so an option bmk sets (or an
+    abbreviation of one), a file to compile, or ``--`` would override what bmk builds.
+    """
+    if len(args) > MAX_NUITKA_ARGS:
+        msg = f"at most {MAX_NUITKA_ARGS} arguments, got {len(args)}"
+        raise ValueError(msg)
+    value_next = False
     for arg in args:
-        flag = arg.split("=", 1)[0]
-        if flag in _RESERVED_ARGS:
-            msg = f"{flag} is set by bmk (onefile, its own output directory and file name)"
-            raise ValueError(msg)
+        if value_next:
+            value_next = False
+            continue
+        problem, value_next = _argument_problem(arg)
+        if problem is not None:
+            raise ValueError(problem)
     return args
 
 
@@ -172,12 +244,18 @@ class _ProjectTable(BaseModel):
         if not value:
             msg = "list at least one executable, or leave the key out"
             raise ValueError(msg)
-        seen: set[str] = set()
+        # Case-folded: the entry names the executable's file, and Windows and macOS treat two
+        # names that differ only in case as one file, so the second build would replace the first.
+        seen: dict[str, str] = {}
         for item in value:
-            if item.entry in seen:
+            key = item.entry.casefold()
+            first = seen.get(key)
+            if first is not None:
                 msg = f"entry {item.entry!r} is listed twice"
+                if first != item.entry:
+                    msg += f" (as {first!r}; names that differ only in case name one file on Windows and macOS)"
                 raise ValueError(msg)
-            seen.add(item.entry)
+            seen[key] = item.entry
         return value
 
     @model_validator(mode="after")

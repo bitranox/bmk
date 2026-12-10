@@ -322,6 +322,111 @@ def test_a_bmk_section_value_of_the_wrong_type_is_refused_in_bmk_s_words(timeout
     )
 
 
+_OWN_FORM = "is set by bmk (onefile, its own output directory and file name)"
+_OWN_ENTRY = "is set by bmk (it compiles its own launcher for the entry)"
+_REFUSED_ARGS = [
+    (["--output-fi=x"], "--output-fi abbreviates --output-filename, which " + _OWN_FORM),
+    (["--output-d", "x"], "--output-d abbreviates --output-dir, which " + _OWN_FORM),
+    (["--stand"], "--stand abbreviates --standalone, which " + _OWN_FORM),
+    (["--main=x.py"], "--main " + _OWN_ENTRY),
+    (["--script-name", "x.py"], "--script-name " + _OWN_ENTRY),
+    (["--sc=x.py"], "--sc abbreviates --script-name, which " + _OWN_ENTRY),
+    (["--main-entry-point=x=m:f"], "--main-entry-point " + _OWN_ENTRY),
+    (["--main-e=x=m:f"], "--main-e abbreviates --main-entry-point, which " + _OWN_ENTRY),
+    (["-o", "x"], "-o is --output-filename, which " + _OWN_FORM),
+    (["-ox"], "-o is --output-filename, which " + _OWN_FORM),
+    (
+        ["--lto=no", "x.py"],
+        "'x.py' is not a flag: Nuitka would read it as the file to compile (write a flag's value as --name=value)",
+    ),
+    (["--", "--lto=no"], "-- ends Nuitka's options, so what follows would be read as the file to compile"),
+    (["--lto=no", ""], "an argument must not be empty"),
+    (["--lto=no"] * 257, "at most 256 arguments, got 257"),
+]
+_REFUSED_IDS = [
+    "output-filename-prefix",
+    "output-dir-prefix",
+    "standalone-prefix",
+    "main",
+    "script-name",
+    "script-name-prefix",
+    "main-entry-point",
+    "main-entry-point-prefix",
+    "short-o",
+    "short-o-attached",
+    "positional",
+    "double-dash",
+    "empty",
+    "too-many",
+]
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(("args", "reason"), _REFUSED_ARGS, ids=_REFUSED_IDS)
+def test_an_argument_nuitka_would_read_as_bmk_s_own_is_refused_in_the_table(args: list[str], reason: str) -> None:
+    with pytest.raises(ConfigurationError) as caught:
+        load_nuitka_project({"nuitka": {"targets": _WINDOWS, "nuitka-args": args}}, scripts=_SCRIPTS)
+
+    assert str(caught.value) == f"[tool.bmk.nuitka]: tool.bmk.nuitka.nuitka-args: {reason}"
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(("args", "reason"), _REFUSED_ARGS, ids=_REFUSED_IDS)
+def test_an_argument_nuitka_would_read_as_bmk_s_own_is_refused_in_an_item(args: list[str], reason: str) -> None:
+    table = {"targets": _WINDOWS, "executables": [{"entry": "mytool"}, {"entry": "mytoolw", "nuitka-args": args}]}
+
+    with pytest.raises(ConfigurationError) as caught:
+        load_nuitka_project({"nuitka": table}, scripts=_TWO_SCRIPTS)
+
+    assert str(caught.value) == f"[tool.bmk.nuitka]: tool.bmk.nuitka.executables[1].nuitka-args: {reason}"
+
+
+_ACCEPTED_ARGS = [
+    "--onefile-tempdir-spec={CACHE_DIR}/mytool",
+    "--module-parameter=x",
+    "--jobs=4",
+    "-j",
+    "4",
+    "-j4",
+]
+
+
+@pytest.mark.os_agnostic
+def test_flags_nuitka_reads_as_other_options_are_accepted() -> None:
+    """--onefile-tempdir-spec starts with a reserved name and --module-parameter with --mod; neither abbreviates one."""
+    args = [*_ACCEPTED_ARGS, *["--lto=no"] * (256 - len(_ACCEPTED_ARGS))]
+
+    project = load_nuitka_project(
+        {
+            "nuitka": {
+                "targets": _WINDOWS,
+                "executables": [{"entry": "mytool", "nuitka-args": args}],
+                "nuitka-args": args,
+            }
+        },
+        scripts=_SCRIPTS,
+    )
+
+    assert project is not None
+    assert project.nuitka_args == tuple(args)
+    assert project.executables[0].nuitka_args == tuple(args)
+
+
+@pytest.mark.os_agnostic
+def test_entries_that_differ_only_in_case_are_listed_twice() -> None:
+    """Two such executables would write one file on Windows and macOS, the second over the first."""
+    scripts = {"mytool": "mytool.cli:main", "MyTool": "mytool.cli:main"}
+    table = {"targets": _WINDOWS, "executables": [{"entry": "mytool"}, {"entry": "MyTool"}]}
+
+    with pytest.raises(ConfigurationError) as caught:
+        load_nuitka_project({"nuitka": table}, scripts=scripts)
+
+    assert str(caught.value) == (
+        "[tool.bmk.nuitka]: tool.bmk.nuitka.executables: entry 'MyTool' is listed twice "
+        "(as 'mytool'; names that differ only in case name one file on Windows and macOS)"
+    )
+
+
 @pytest.mark.os_agnostic
 def test_an_entry_resolves_without_the_table() -> None:
     assert resolve_entry("", scripts=_SCRIPTS) == ("mytool", "mytool.cli:main")
