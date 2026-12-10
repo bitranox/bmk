@@ -59,11 +59,47 @@ _ENTRY_POINT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*:
 _MAX_TIMEOUT_SECONDS = 86_400
 
 
+#: What a TOML value is, in the words of its reader; bool comes before int, which it subclasses.
+_KINDS: tuple[tuple[type | tuple[type, ...], str], ...] = (
+    (bool, "a boolean"),
+    (int, "a number"),
+    (float, "a decimal number"),
+    (str, "a string"),
+    (Mapping, "a table"),
+    ((list, tuple), "a list"),
+)
+
+
+def _kind(value: object) -> str:
+    """What ``value`` is, as a refusal names it: a string, a number, a table, ..."""
+    return next((words for kind, words in _KINDS if isinstance(value, kind)), type(value).__name__)
+
+
+def _list_of(what: str, example: str, value: object, *, hint: str = "") -> list[object]:
+    """``value`` as a list, or a refusal saying what the key holds instead of the library's words."""
+    if isinstance(value, list | tuple):
+        return list(cast("list[object] | tuple[object, ...]", value))
+    msg = f"must be a list of {what} such as {example}, not {_kind(value)}"
+    raise ValueError(f"{msg} {hint}" if hint and isinstance(value, Mapping) else msg)
+
+
 def _target_list(value: object) -> object:
-    if not isinstance(value, list):
-        return value
-    names = cast("list[object]", value)
+    names = _list_of("target names", '["linux-x86_64-manylinux"]', value)
     return tuple(ExeTarget.parse(name) if isinstance(name, str) else name for name in names)
+
+
+def _argument_list(value: object) -> object:
+    return _list_of("strings", '["--lto=no"]', value)
+
+
+def _executable_list(value: object) -> object:
+    # A TOML [tool.bmk.nuitka.executables] header makes one table, not a list of them.
+    return _list_of(
+        "tables",
+        '[{ entry = "mytool" }]',
+        value,
+        hint="(write [[tool.bmk.nuitka.executables]] once per executable)",
+    )
 
 
 def _item_table(value: object) -> object:
@@ -92,7 +128,7 @@ class _ExecutableTable(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     entry: Annotated[str, Field(min_length=1)]
-    nuitka_args: tuple[str, ...] = Field(default=(), alias="nuitka-args")
+    nuitka_args: Annotated[tuple[str, ...], BeforeValidator(_argument_list)] = Field(default=(), alias="nuitka-args")
 
     @field_validator("nuitka_args", mode="after")
     @classmethod
@@ -107,8 +143,10 @@ class _ProjectTable(BaseModel):
 
     targets: Annotated[tuple[ExeTarget, ...], BeforeValidator(_target_list), Field(min_length=1)]
     entry: str = ""
-    executables: tuple[Annotated[_ExecutableTable, BeforeValidator(_item_table)], ...] = ()
-    nuitka_args: tuple[str, ...] = Field(default=(), alias="nuitka-args")
+    executables: Annotated[
+        tuple[Annotated[_ExecutableTable, BeforeValidator(_item_table)], ...], BeforeValidator(_executable_list)
+    ] = ()
+    nuitka_args: Annotated[tuple[str, ...], BeforeValidator(_argument_list)] = Field(default=(), alias="nuitka-args")
     include_package_data: StrictBool = Field(default=True, alias="include-package-data")
 
     @field_validator("targets", mode="after")
@@ -371,8 +409,25 @@ def require_build_python(declared_minors: tuple[str, ...], *, python: str) -> No
     )
 
 
+#: A value of the wrong type, in bmk's words: what the key takes, then what it holds (`_kind`).
+_TYPE_WORDS = {
+    "string_type": "must be a string",
+    "bool_type": "must be true or false",
+    "int_type": "must be a whole number",
+    "int_parsing": "must be a whole number",
+    "int_from_float": "must be a whole number",
+}
+
+
 def _problem(prefix: str, item: ErrorDetails) -> str:
-    """One refusal line, ``<prefix>.<key>: <reason>``, never echoing a library's internals."""
-    location = ".".join(str(part) for part in item["loc"] if not isinstance(part, int))
-    reason = item["msg"].removeprefix("Value error, ")
+    """One refusal line, ``<prefix>.<key>[<index>]: <reason>``, never echoing a library's internals.
+
+    A list index stays in the key (``executables[1].nuitka-args``), so a refusal in one item of
+    several names that item.
+    """
+    location = ""
+    for part in item["loc"]:
+        location += f"[{part}]" if isinstance(part, int) else (f".{part}" if location else str(part))
+    words = _TYPE_WORDS.get(item["type"])
+    reason = f"{words}, not {_kind(item['input'])}" if words else item["msg"].removeprefix("Value error, ")
     return f"{prefix}.{location}: {reason}" if location else f"{prefix}: {reason}"

@@ -38,6 +38,11 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   `[project].version` that cannot go into an executable's file names: one with an epoch (`1!2.0`)
   or longer than 105 characters, whatever the executable's name. An epoch, or a long version beside
   a long executable name, used to pass the plan, and then every build failed on its asset name.
+- A refusal of the `[tool.bmk.nuitka]` table names the list item it is about
+  (`tool.bmk.nuitka.executables[1].nuitka-args`), and a value of the wrong type there or in bmk's
+  `[nuitka]` section is refused in bmk's words (`targets: must be a list of target names such as
+  ["linux-x86_64-manylinux"], not a string`) instead of the validation library's ("Input should be
+  a valid tuple").
 
 ## [3.39.1] - 2026-12-07
 

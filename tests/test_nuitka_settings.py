@@ -174,23 +174,23 @@ _WINDOWS = ["windows-x86_64"]
         ),
         (
             {"targets": _WINDOWS, "executables": ["mytool"]},
-            '[tool.bmk.nuitka]: tool.bmk.nuitka.executables: each item is a table such as { entry = "mytool" }',
+            '[tool.bmk.nuitka]: tool.bmk.nuitka.executables[0]: each item is a table such as { entry = "mytool" }',
         ),
         (
             {"targets": _WINDOWS, "executables": [{"nuitka-args": ["--lto=no"]}]},
-            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables.entry: Field required",
+            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables[0].entry: Field required",
         ),
         (
             {"targets": _WINDOWS, "executables": [{"entry": ""}]},
-            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables.entry: String should have at least 1 character",
+            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables[0].entry: String should have at least 1 character",
         ),
         (
             {"targets": _WINDOWS, "executables": [{"entry": "mytool", "nuitka_args": ["--lto=no"]}]},
-            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables.nuitka_args: Extra inputs are not permitted",
+            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables[0].nuitka_args: Extra inputs are not permitted",
         ),
         (
             {"targets": _WINDOWS, "executables": [{"entry": "mytool", "nuitka-args": ["--output-filename=x"]}]},
-            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables.nuitka-args: "
+            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables[0].nuitka-args: "
             "--output-filename is set by bmk (onefile, its own output directory and file name)",
         ),
         (
@@ -216,6 +216,110 @@ def test_a_bad_executables_list_is_refused_in_one_line_naming_its_key(table: dic
         load_nuitka_project({"nuitka": table}, scripts=_TWO_SCRIPTS)
 
     assert str(caught.value) == message
+
+
+_ITEM_TWO = [{"entry": "mytool"}]
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("item", "message"),
+    [
+        (
+            {"entry": "mytoolw", "bogus": 1},
+            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables[1].bogus: Extra inputs are not permitted",
+        ),
+        (
+            {"entry": ""},
+            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables[1].entry: String should have at least 1 character",
+        ),
+        (
+            {"entry": "mytoolw", "nuitka-args": ["--onefile"]},
+            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables[1].nuitka-args: "
+            "--onefile is set by bmk (onefile, its own output directory and file name)",
+        ),
+    ],
+    ids=["unknown-key", "empty-entry", "reserved-flag"],
+)
+def test_a_refusal_in_a_later_item_names_that_item(item: dict[str, Any], message: str) -> None:
+    with pytest.raises(ConfigurationError) as caught:
+        load_nuitka_project({"nuitka": {"targets": _WINDOWS, "executables": [*_ITEM_TWO, item]}}, scripts=_TWO_SCRIPTS)
+
+    assert str(caught.value) == message
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("table", "message"),
+    [
+        (
+            {"targets": _WINDOWS, "executables": "x"},
+            'tool.bmk.nuitka.executables: must be a list of tables such as [{ entry = "mytool" }], not a string',
+        ),
+        (
+            {"targets": _WINDOWS, "executables": {"entry": "mytool"}},
+            'tool.bmk.nuitka.executables: must be a list of tables such as [{ entry = "mytool" }], not a table '
+            "(write [[tool.bmk.nuitka.executables]] once per executable)",
+        ),
+        (
+            {"targets": _WINDOWS, "nuitka-args": "--x"},
+            'tool.bmk.nuitka.nuitka-args: must be a list of strings such as ["--lto=no"], not a string',
+        ),
+        (
+            {"targets": _WINDOWS, "executables": [{"entry": "mytool", "nuitka-args": "--x"}]},
+            'tool.bmk.nuitka.executables[0].nuitka-args: must be a list of strings such as ["--lto=no"], not a string',
+        ),
+        (
+            {"targets": "windows-x86_64"},
+            'tool.bmk.nuitka.targets: must be a list of target names such as ["linux-x86_64-manylinux"], not a string',
+        ),
+        ({"targets": _WINDOWS, "entry": 3}, "tool.bmk.nuitka.entry: must be a string, not a number"),
+        (
+            {"targets": _WINDOWS, "executables": [{"entry": True}]},
+            "tool.bmk.nuitka.executables[0].entry: must be a string, not a boolean",
+        ),
+        ({"targets": _WINDOWS, "nuitka-args": [3]}, "tool.bmk.nuitka.nuitka-args[0]: must be a string, not a number"),
+        (
+            {"targets": _WINDOWS, "executables": [{"entry": "mytool", "nuitka-args": ["--lto=no", 3]}]},
+            "tool.bmk.nuitka.executables[0].nuitka-args[1]: must be a string, not a number",
+        ),
+        (
+            {"targets": _WINDOWS, "include-package-data": "yes"},
+            "tool.bmk.nuitka.include-package-data: must be true or false, not a string",
+        ),
+    ],
+    ids=[
+        "executables-a-string",
+        "executables-a-table",
+        "args-a-string",
+        "item-args-a-string",
+        "targets-a-string",
+        "entry-a-number",
+        "item-entry-a-boolean",
+        "arg-a-number",
+        "item-arg-a-number",
+        "package-data-a-string",
+    ],
+)
+def test_a_value_of_the_wrong_type_is_refused_in_bmk_s_words(table: dict[str, Any], message: str) -> None:
+    with pytest.raises(ConfigurationError) as caught:
+        load_nuitka_project({"nuitka": table}, scripts=_TWO_SCRIPTS)
+
+    assert str(caught.value) == f"[tool.bmk.nuitka]: {message}"
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("timeout", "kind"), [("soon", "a string"), (1.5, "a decimal number")], ids=["a-string", "a-fraction"]
+)
+def test_a_bmk_section_value_of_the_wrong_type_is_refused_in_bmk_s_words(timeout: object, kind: str) -> None:
+    with pytest.raises(ConfigurationError) as caught:
+        parse_nuitka_settings({"timeout_seconds": timeout, "debian_newest": 13})
+
+    assert str(caught.value) == (
+        "bmk configuration: nuitka.debian_newest: must be a string, not a number; "
+        f"nuitka.timeout_seconds: must be a whole number, not {kind}"
+    )
 
 
 @pytest.mark.os_agnostic
