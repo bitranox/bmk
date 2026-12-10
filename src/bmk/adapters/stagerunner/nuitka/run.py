@@ -82,6 +82,17 @@ class FailedTarget(NamedTuple):
     problem: str
     tail: tuple[str, ...] = ()
 
+    def label(self, *, several: bool) -> str:
+        """The target's name, led by the executable's entry when the run builds several executables.
+
+        Example:
+            >>> from bmk.domain.exe_target import ExeTarget
+            >>> failure = FailedTarget("mytoolw", ExeTarget.parse("windows-x86_64"), "smoke failed")
+            >>> failure.label(several=False), failure.label(several=True)
+            ('windows-x86_64', 'mytoolw windows-x86_64')
+        """
+        return f"{self.entry} {self.target.name}" if several else self.target.name
+
 
 class RunReport(NamedTuple):
     """What one run produced, in the plan's executable order, then its target order.

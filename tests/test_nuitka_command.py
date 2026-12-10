@@ -135,8 +135,10 @@ def test_a_clean_tree_builds_into_dist_exe_and_prints_a_json_manifest(tmp_path: 
         "1.2.3",
         "mytool",
     )
+    assert manifest["entries"] == ["mytool"]
     assert manifest["assets"] == [
         {
+            "entry": "mytool",
             "target": "linux-x86_64-manylinux",
             "file": str(asset),
             "glibc": "2.28",
@@ -175,7 +177,7 @@ def test_a_failed_target_exits_1_and_is_listed_with_its_log_tail(tmp_path: Path)
     assert code == 1
     assert (manifest["ok"], manifest["assets"]) == (False, [])
     assert manifest["failed"] == [
-        {"target": "linux-x86_64-manylinux", "problem": "compiler exploded", "tail": ["cc: error"]}
+        {"entry": "mytool", "target": "linux-x86_64-manylinux", "problem": "compiler exploded", "tail": ["cc: error"]}
     ]
 
 
@@ -334,9 +336,10 @@ def test_each_executable_is_built_with_its_own_arguments_and_cached_apart(tmp_pa
         (project / "dist").rename(tmp_path / f"dist{run}")
 
         assert code == 0
-        assert [Path(a["file"]).name for a in manifest["assets"]] == [
-            "mytool-1.2.3-linux-x86_64-glibc2.28",
-            "mytoolw-1.2.3-linux-x86_64-glibc2.28",
+        assert (manifest["entry"], manifest["entries"]) == ("mytool", ["mytool", "mytoolw"])
+        assert [(a["entry"], Path(a["file"]).name) for a in manifest["assets"]] == [
+            ("mytool", "mytool-1.2.3-linux-x86_64-glibc2.28"),
+            ("mytoolw", "mytoolw-1.2.3-linux-x86_64-glibc2.28"),
         ]
         assert console == f"mytool {_DATA} {_SHARED}".encode()
         assert window == f"mytoolw {_DATA} {_SHARED} {_WINDOW}".encode()
@@ -346,3 +349,27 @@ def test_each_executable_is_built_with_its_own_arguments_and_cached_apart(tmp_pa
         ("mytoolw", "mytool.cli:main", (_DATA, _SHARED, _WINDOW)),
     ]
     assert len(list((project / ".git" / "bmk" / "nuitka" / "cache").iterdir())) == 2
+
+
+@pytest.mark.os_agnostic
+def test_a_failure_names_its_executable_when_the_run_builds_several(tmp_path: Path) -> None:
+    project = _repo(tmp_path / "proj", pyproject=_TWO_EXECUTABLES)
+    requested = ("linux-x86_64-manylinux", "linux-x86_64-debian")
+    failing = _FakeBuilder(failing=("linux-x86_64-debian",))
+
+    code, printed = _run(project, BuildExeOptions(requested=requested, human=True), failing)
+    _, manifest = _run(project, BuildExeOptions(requested=requested), failing)
+
+    lines = printed.splitlines()
+    assert code == 1
+    assert [line.split()[1] for line in lines[:2]] == ["linux-x86_64-manylinux", "linux-x86_64-manylinux"]
+    assert lines[2:] == [
+        f"FAILED  {'mytool linux-x86_64-debian':<32} compiler exploded",
+        "        | cc: error",
+        f"FAILED  {'mytoolw linux-x86_64-debian':<32} compiler exploded",
+        "        | cc: error",
+    ]
+    assert [(f["entry"], f["target"]) for f in orjson.loads(manifest)["failed"]] == [
+        ("mytool", "linux-x86_64-debian"),
+        ("mytoolw", "linux-x86_64-debian"),
+    ]

@@ -292,26 +292,42 @@ def _windows_password(plan: BuildPlan, windows: WindowsSettings | None, work_roo
 
 
 def _render(plan: BuildPlan, report: RunReport, *, human: bool) -> str:
-    """The manifest: JSON, or one text line per asset and per failure."""
+    """The manifest: JSON, or one text line per asset and per failure.
+
+    ``entry`` is the first executable's entry, as it was when a run built only one; ``entries``
+    lists every executable's, and each asset and failure names its own.
+    """
+    several = len(plan.executables) > 1
     if human:
         lines = [
             f"built   {asset.target.name:<32} {asset.path}  ({asset.size} bytes, sha256 {asset.sha256})"
             for asset in report.built
         ]
         for failure in report.failed:
-            lines.append(f"FAILED  {failure.target.name:<32} {failure.problem}")
+            lines.append(f"FAILED  {failure.label(several=several):<32} {failure.problem}")
             lines.extend(f"        | {line}" for line in failure.tail)
         return "".join(f"{line}\n" for line in lines)
     document = {
         "ok": not report.failed,
         "entry": plan.executables[0].entry,
+        "entries": [executable.entry for executable in plan.executables],
         "version": plan.version,
         "dirty": plan.dirty,
         "assets": [
-            {"target": a.target.name, "file": str(a.path), "glibc": a.glibc, "size": a.size, "sha256": a.sha256}
+            {
+                "entry": a.entry,
+                "target": a.target.name,
+                "file": str(a.path),
+                "glibc": a.glibc,
+                "size": a.size,
+                "sha256": a.sha256,
+            }
             for a in report.built
         ],
-        "failed": [{"target": f.target.name, "problem": f.problem, "tail": list(f.tail)} for f in report.failed],
+        "failed": [
+            {"entry": f.entry, "target": f.target.name, "problem": f.problem, "tail": list(f.tail)}
+            for f in report.failed
+        ],
     }
     return orjson.dumps(document, option=orjson.OPT_INDENT_2).decode("utf-8") + "\n"
 
