@@ -39,10 +39,13 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   or longer than 105 characters, whatever the executable's name. An epoch, or a long version beside
   a long executable name, used to pass the plan, and then every build failed on its asset name.
 - A refusal of the `[tool.bmk.nuitka]` table names the list item it is about
-  (`tool.bmk.nuitka.executables[1].nuitka-args`), and a value of the wrong type there or in bmk's
-  `[nuitka]` section is refused in bmk's words (`targets: must be a list of target names such as
-  ["linux-x86_64-manylinux"], not a string`) instead of the validation library's ("Input should be
-  a valid tuple").
+  (`tool.bmk.nuitka.executables[1].nuitka-args`), and every refusal there or in bmk's `[nuitka]`
+  section is in bmk's words instead of the validation library's ("Input should be a valid tuple",
+  "Field required", "Extra inputs are not permitted", "String should match pattern ..."): a wrong
+  type (`targets: must be a list of target names such as ["linux-x86_64-manylinux"], not a
+  string`), a missing or empty value (`must be set`, `must not be empty`), an unknown key with the
+  keys known there, a value out of range (`timeout_seconds: must be at most 86400, not 90000`) and
+  a malformed name (`python: must be a Python minor version such as "3.15", not 'abc'`).
 - `nuitka-args`, in the table and in an `executables` item, also refuse what Nuitka would read as
   bmk's own: `--main`, `--script-name`, `--main-entry-point` and `-o`, an abbreviation of a flag
   bmk sets (`--output-fi` is `--output-filename` to Nuitka), and a bare word or `--`, which Nuitka

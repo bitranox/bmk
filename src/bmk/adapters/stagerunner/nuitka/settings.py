@@ -75,6 +75,11 @@ MAX_NUITKA_ARGS = 256
 # console-script value can be built: no extras, no attribute chain after the colon.
 _ENTRY_POINT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*")
 _MAX_TIMEOUT_SECONDS = 86_400
+# The shapes of the [nuitka] section's names, checked in a validator so a refusal says what the key
+# takes in bmk's words; ASCII classes, since a non-ASCII digit or letter names no Python or image.
+_PYTHON_MINOR = re.compile(r"[0-9]+\.[0-9]+")
+_IMAGE = re.compile(r"[a-z0-9][a-z0-9./_-]*(?::[A-Za-z0-9._-]+)?")
+_CODENAME = re.compile(r"[a-z]+")
 
 
 #: What a TOML value is, in the words of its reader; bool comes before int, which it subclasses.
@@ -103,7 +108,11 @@ def _list_of(what: str, example: str, value: object, *, hint: str = "") -> list[
 
 def _target_list(value: object) -> object:
     names = _list_of("target names", '["linux-x86_64-manylinux"]', value)
-    return tuple(ExeTarget.parse(name) if isinstance(name, str) else name for name in names)
+    for name in names:
+        if not isinstance(name, str):
+            msg = f'each target is a name such as "linux-x86_64-manylinux", not {_kind(name)}'
+            raise ValueError(msg)
+    return tuple(ExeTarget.parse(cast("str", name)) for name in names)
 
 
 def _argument_list(value: object) -> object:
@@ -291,7 +300,7 @@ class NuitkaProject(BaseModel):
     Attributes:
         targets: The targets a release builds, in the order listed.
         executables: The executables, in the order listed; at least one.
-        nuitka_args: Extra Nuitka arguments for every executable, passed through verbatim.
+        nuitka_args: Extra Nuitka arguments for every executable, passed before each one's own.
         include_package_data: Whether bmk adds each entry package's data files to the build.
     """
 
@@ -320,12 +329,10 @@ class NuitkaSettings(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    python: Annotated[str, Field(pattern=r"^[0-9]+\.[0-9]+$")] = "3.15"
+    python: str = "3.15"
     nuitka: Annotated[str, Field(min_length=1, max_length=200)] = ">=4.4.1"
-    manylinux_image: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9./_-]*(?::[A-Za-z0-9._-]+)?$")] = (
-        "quay.io/pypa/manylinux_2_28_x86_64"
-    )
-    debian_newest: Annotated[str, Field(pattern=r"^[a-z]+$")] = "trixie"
+    manylinux_image: str = "quay.io/pypa/manylinux_2_28_x86_64"
+    debian_newest: str = "trixie"
     timeout_seconds: Annotated[int, Field(ge=1, le=_MAX_TIMEOUT_SECONDS)] = 3600
 
     @field_validator("python", mode="before")
@@ -333,8 +340,33 @@ class NuitkaSettings(BaseModel):
     def _quoted(cls, value: object) -> object:
         # An unquoted TOML value or `--set nuitka.python=3.15` arrives as a number, and a number
         # cannot be read back: 3.10 is the float 3.1. Refuse it with the remedy, never convert.
-        if isinstance(value, (int, float)):
+        # A boolean is not a number here: the string check refuses it as one.
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
             msg = f'{value!r} is a number; quote it, e.g. "3.15" (an unquoted 3.10 reads as 3.1)'
+            raise ValueError(msg)
+        return value
+
+    @field_validator("python", mode="after")
+    @classmethod
+    def _minor(cls, value: str) -> str:
+        if _PYTHON_MINOR.fullmatch(value) is None:
+            msg = f'must be a Python minor version such as "3.15", not {value!r}'
+            raise ValueError(msg)
+        return value
+
+    @field_validator("manylinux_image", mode="after")
+    @classmethod
+    def _image(cls, value: str) -> str:
+        if _IMAGE.fullmatch(value) is None:
+            msg = f'must be an image name such as "quay.io/pypa/manylinux_2_28_x86_64", not {value!r}'
+            raise ValueError(msg)
+        return value
+
+    @field_validator("debian_newest", mode="after")
+    @classmethod
+    def _codename(cls, value: str) -> str:
+        if _CODENAME.fullmatch(value) is None:
+            msg = f'must be a Debian codename in lower-case letters such as "trixie", not {value!r}'
             raise ValueError(msg)
         return value
 
@@ -382,7 +414,10 @@ def load_nuitka_project(tool_bmk: Mapping[str, Any], *, scripts: Mapping[str, st
     try:
         table = _ProjectTable.model_validate(dict(cast("Mapping[str, object]", raw)))
     except ValidationError as exc:
-        problems = "; ".join(_problem("tool.bmk.nuitka", item) for item in exc.errors(include_url=False))
+        problems = "; ".join(
+            _problem("tool.bmk.nuitka", item, known=_TABLE_KEYS, item_known=_ITEM_KEYS)
+            for item in exc.errors(include_url=False)
+        )
         raise ConfigurationError(f"{_TABLE}: {problems}") from None
     return NuitkaProject(
         targets=table.targets,
@@ -464,7 +499,7 @@ def parse_nuitka_settings(section: object) -> NuitkaSettings:
     try:
         return NuitkaSettings.model_validate(raw)
     except ValidationError as exc:
-        problems = "; ".join(_problem("nuitka", item) for item in exc.errors(include_url=False))
+        problems = "; ".join(_problem("nuitka", item, known=_SECTION_KEYS) for item in exc.errors(include_url=False))
         raise ConfigurationError(f"bmk configuration: {problems}") from None
 
 
@@ -497,15 +532,58 @@ _TYPE_WORDS = {
 }
 
 
-def _problem(prefix: str, item: ErrorDetails) -> str:
+def _keys(model: type[BaseModel]) -> str:
+    """The keys ``model`` reads, as written in TOML, for a refusal of an unknown one."""
+    return ", ".join(field.alias or name for name, field in model.model_fields.items())
+
+
+_TABLE_KEYS = _keys(_ProjectTable)
+_ITEM_KEYS = _keys(_ExecutableTable)
+_SECTION_KEYS = _keys(NuitkaSettings)
+
+
+def _bound_words(item: ErrorDetails) -> str | None:
+    """A value outside a length or range bound, in bmk's words, or None for another refusal."""
+    ctx: dict[str, Any] = item.get("ctx") or {}
+    value = item["input"]
+    match item["type"]:
+        case "too_short" | "string_too_short" if ctx.get("min_length") == 1:
+            return "must not be empty"
+        case "string_too_long":
+            return f"must be at most {ctx['max_length']} characters, not {len(value)}"
+        case "greater_than_equal":
+            return f"must be at least {ctx['ge']}, not {value!r}"
+        case "less_than_equal":
+            return f"must be at most {ctx['le']}, not {value!r}"
+        case _:
+            return None
+
+
+def _reason(item: ErrorDetails, *, known: str) -> str:
+    """Why the value at ``item`` is refused, in bmk's words; only bmk's own validators' text is kept."""
+    kind = item["type"]
+    if kind == "value_error":
+        return item["msg"].removeprefix("Value error, ")
+    if kind in _TYPE_WORDS:
+        return f"{_TYPE_WORDS[kind]}, not {_kind(item['input'])}"
+    if kind == "missing":
+        return "must be set"
+    if kind == "extra_forbidden":
+        return f"unknown key (known here: {known})"
+    # Any refusal not named above still never shows the library's text: it names its own models
+    # and internal tags, which a project cannot act on.
+    return _bound_words(item) or f"cannot be {_kind(item['input'])} here"
+
+
+def _problem(prefix: str, item: ErrorDetails, *, known: str, item_known: str = "") -> str:
     """One refusal line, ``<prefix>.<key>[<index>]: <reason>``, never echoing a library's internals.
 
     A list index stays in the key (``executables[1].nuitka-args``), so a refusal in one item of
-    several names that item.
+    several names that item; an unknown key inside an item lists the item's keys (``item_known``).
     """
     location = ""
     for part in item["loc"]:
         location += f"[{part}]" if isinstance(part, int) else (f".{part}" if location else str(part))
-    words = _TYPE_WORDS.get(item["type"])
-    reason = f"{words}, not {_kind(item['input'])}" if words else item["msg"].removeprefix("Value error, ")
+    in_item = bool(item_known) and any(isinstance(part, int) for part in item["loc"][:-1])
+    reason = _reason(item, known=item_known if in_item else known)
     return f"{prefix}.{location}: {reason}" if location else f"{prefix}: {reason}"

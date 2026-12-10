@@ -178,15 +178,15 @@ _WINDOWS = ["windows-x86_64"]
         ),
         (
             {"targets": _WINDOWS, "executables": [{"nuitka-args": ["--lto=no"]}]},
-            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables[0].entry: Field required",
+            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables[0].entry: must be set",
         ),
         (
             {"targets": _WINDOWS, "executables": [{"entry": ""}]},
-            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables[0].entry: String should have at least 1 character",
+            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables[0].entry: must not be empty",
         ),
         (
             {"targets": _WINDOWS, "executables": [{"entry": "mytool", "nuitka_args": ["--lto=no"]}]},
-            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables[0].nuitka_args: Extra inputs are not permitted",
+            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables[0].nuitka_args: unknown key (known here: entry, nuitka-args)",
         ),
         (
             {"targets": _WINDOWS, "executables": [{"entry": "mytool", "nuitka-args": ["--output-filename=x"]}]},
@@ -227,11 +227,11 @@ _ITEM_TWO = [{"entry": "mytool"}]
     [
         (
             {"entry": "mytoolw", "bogus": 1},
-            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables[1].bogus: Extra inputs are not permitted",
+            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables[1].bogus: unknown key (known here: entry, nuitka-args)",
         ),
         (
             {"entry": ""},
-            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables[1].entry: String should have at least 1 character",
+            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables[1].entry: must not be empty",
         ),
         (
             {"entry": "mytoolw", "nuitka-args": ["--onefile"]},
@@ -320,6 +320,122 @@ def test_a_bmk_section_value_of_the_wrong_type_is_refused_in_bmk_s_words(timeout
         "bmk configuration: nuitka.debian_newest: must be a string, not a number; "
         f"nuitka.timeout_seconds: must be a whole number, not {kind}"
     )
+
+
+_TABLE_KEYS = "targets, entry, executables, nuitka-args, include-package-data"
+#: Every refusal of the table that is not a wrong-type one, and the line bmk prints for it.
+_TABLE_REFUSALS: list[tuple[dict[str, Any], str]] = [
+    (
+        {"targets": [1]},
+        'tool.bmk.nuitka.targets: each target is a name such as "linux-x86_64-manylinux", not a number',
+    ),
+    ({"targets": []}, "tool.bmk.nuitka.targets: must not be empty"),
+    ({"entry": "mytool"}, "tool.bmk.nuitka.targets: must be set"),
+    ({"targets": _WINDOWS, "executables": [{"nuitka-args": []}]}, "tool.bmk.nuitka.executables[0].entry: must be set"),
+    ({"targets": _WINDOWS, "executables": [{"entry": ""}]}, "tool.bmk.nuitka.executables[0].entry: must not be empty"),
+    ({"targets": _WINDOWS, "entyr": "mytool"}, f"tool.bmk.nuitka.entyr: unknown key (known here: {_TABLE_KEYS})"),
+    (
+        {"targets": _WINDOWS, "include-data": False},
+        f"tool.bmk.nuitka.include-data: unknown key (known here: {_TABLE_KEYS})",
+    ),
+    (
+        {"targets": _WINDOWS, "executables": [{"entry": "mytool", "args": []}]},
+        "tool.bmk.nuitka.executables[0].args: unknown key (known here: entry, nuitka-args)",
+    ),
+]
+_TABLE_REFUSAL_IDS = [
+    "target-a-number",
+    "no-target",
+    "targets-missing",
+    "item-entry-missing",
+    "item-entry-empty",
+    "unknown-key",
+    "misspelt-key",
+    "item-unknown-key",
+]
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(("table", "message"), _TABLE_REFUSALS, ids=_TABLE_REFUSAL_IDS)
+def test_every_refusal_of_the_table_is_in_bmk_s_words(table: dict[str, Any], message: str) -> None:
+    with pytest.raises(ConfigurationError) as caught:
+        load_nuitka_project({"nuitka": table}, scripts=_TWO_SCRIPTS)
+
+    assert str(caught.value) == f"[tool.bmk.nuitka]: {message}"
+
+
+_SECTION_KEYS = "python, nuitka, manylinux_image, debian_newest, timeout_seconds"
+_SECTION_REFUSALS: list[tuple[dict[str, Any], str]] = [
+    ({"python": "abc"}, "nuitka.python: must be a Python minor version such as \"3.15\", not 'abc'"),
+    ({"nuitka": ""}, "nuitka.nuitka: must not be empty"),
+    ({"nuitka": ">=" + "1" * 199}, "nuitka.nuitka: must be at most 200 characters, not 201"),
+    (
+        {"manylinux_image": "Quay.io/x"},
+        "nuitka.manylinux_image: must be an image name such as \"quay.io/pypa/manylinux_2_28_x86_64\", not 'Quay.io/x'",
+    ),
+    (
+        {"debian_newest": "Trixie"},
+        "nuitka.debian_newest: must be a Debian codename in lower-case letters such as \"trixie\", not 'Trixie'",
+    ),
+    ({"timeout_seconds": 0}, "nuitka.timeout_seconds: must be at least 1, not 0"),
+    ({"timeout_seconds": 86_401}, "nuitka.timeout_seconds: must be at most 86400, not 86401"),
+    ({"pyhton": "3.15"}, f"nuitka.pyhton: unknown key (known here: {_SECTION_KEYS})"),
+    ({"python": True}, "nuitka.python: must be a string, not a boolean"),
+]
+_SECTION_REFUSAL_IDS = [
+    "python-not-a-minor",
+    "nuitka-empty",
+    "nuitka-too-long",
+    "image-upper-case",
+    "codename-upper-case",
+    "timeout-zero",
+    "timeout-past-a-day",
+    "unknown-key",
+    "python-a-boolean",
+]
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(("section", "message"), _SECTION_REFUSALS, ids=_SECTION_REFUSAL_IDS)
+def test_every_refusal_of_the_bmk_section_is_in_bmk_s_words(section: dict[str, Any], message: str) -> None:
+    with pytest.raises(ConfigurationError) as caught:
+        parse_nuitka_settings(section)
+
+    assert str(caught.value) == f"bmk configuration: {message}"
+
+
+#: Phrases of the validation library's own messages and the names of bmk's private models.
+_LIBRARY_WORDS = (
+    "Input should",
+    "should match pattern",
+    "Field required",
+    "Extra inputs",
+    "String should",
+    "Tuple should",
+    "List should",
+    "instance of",
+    "Value error",
+    "ExeTarget",
+    "_ProjectTable",
+    "_ExecutableTable",
+    "NuitkaSettings",
+)
+
+
+@pytest.mark.os_agnostic
+def test_no_refusal_of_the_table_or_the_section_carries_the_validation_library_s_words() -> None:
+    texts: list[str] = []
+    for table, _message in _TABLE_REFUSALS:
+        with pytest.raises(ConfigurationError) as caught:
+            load_nuitka_project({"nuitka": table}, scripts=_TWO_SCRIPTS)
+        texts.append(str(caught.value))
+    for section, _message in _SECTION_REFUSALS:
+        with pytest.raises(ConfigurationError) as caught:
+            parse_nuitka_settings(section)
+        texts.append(str(caught.value))
+
+    assert len(texts) == len(_TABLE_REFUSALS) + len(_SECTION_REFUSALS)
+    assert [(text, word) for text in texts for word in _LIBRARY_WORDS if word in text] == []
 
 
 _OWN_FORM = "is set by bmk (onefile, its own output directory and file name)"
