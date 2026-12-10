@@ -439,13 +439,14 @@ def _executables(table: _ProjectTable, *, scripts: Mapping[str, str]) -> tuple[N
     return tuple(resolved)
 
 
-def resolve_entry(entry: str, *, scripts: Mapping[str, str], where: str = "--entry") -> tuple[str, str]:
+def resolve_entry(entry: str, *, scripts: Mapping[str, str], where: str = "") -> tuple[str, str]:
     """A console script name and its ``module:function``; an empty name means the first one.
 
     Args:
         entry: A ``[project.scripts]`` name, or empty for the first one declared.
         scripts: The project's ``[project.scripts]``.
-        where: What named the entry, for the refusal message.
+        where: What named the entry (``--entry``, the table), put before the refusal message;
+            empty when nothing did and the first script is taken.
 
     Returns:
         ``(name, "module:function")``.
@@ -459,22 +460,23 @@ def resolve_entry(entry: str, *, scripts: Mapping[str, str], where: str = "--ent
         >>> resolve_entry("", scripts={"tool": "pkg.cli:main"})
         ('tool', 'pkg.cli:main')
     """
+    lead = f"{where}: " if where else ""
     if not scripts:
-        raise ConfigurationError(f"{where}: an executable runs a console script, and [project.scripts] declares none")
+        raise ConfigurationError(f"{lead}an executable runs a console script, and [project.scripts] declares none")
     name = entry or next(iter(scripts))
     if name not in scripts:
         known = ", ".join(repr(key) for key in scripts)
-        raise ConfigurationError(f"{where}: entry {name!r} is not in [project.scripts] (declared: {known})")
+        raise ConfigurationError(f"{lead}entry {name!r} is not in [project.scripts] (declared: {known})")
     # Every route to a build passes here (the table's entry, each executables item, --entry and
     # the first script), and the builders use the name as a path, so it is checked before any.
     problem = entry_name_problem(name)
     if problem is not None:
         which = f"entry {name!r}" if entry else f"the first [project.scripts] name {name!r}"
-        raise ConfigurationError(f"{where}: {which} {problem}")
+        raise ConfigurationError(f"{lead}{which} {problem}")
     value = scripts[name].strip()
     if _ENTRY_POINT.fullmatch(value) is None:
         raise ConfigurationError(
-            f"{where}: [project.scripts] {name!r} = {value!r} is not a plain module:function the build can import"
+            f"{lead}[project.scripts] {name!r} = {value!r} is not a plain module:function the build can import"
         )
     return name, value
 

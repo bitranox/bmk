@@ -389,9 +389,47 @@ def test_an_entry_option_that_is_not_a_plain_file_name_is_refused(name: str) -> 
 def test_a_first_script_without_the_table_that_is_not_a_plain_file_name_is_refused(name: str) -> None:
     config = _scripts_config({name: "mytool.cli:main"})
 
-    with pytest.raises(
-        ConfigurationError, match=r"^--entry: the first \[project\.scripts\] name .* is not a plain file"
-    ):
+    # No --entry was given, so the refusal names the first script and no option.
+    with pytest.raises(ConfigurationError, match=r"^the first \[project\.scripts\] name .* is not a plain file"):
         plan_build(
             config, requested=("windows-x86_64",), entry="", dirty=False, settings=NuitkaSettings(), paths=_ALL_PATHS
         )
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("scripts", "start"),
+    [
+        ({}, "an executable runs a console script, and [project.scripts] declares none"),
+        ({"mytool": "mytool.cli"}, "[project.scripts] 'mytool' = 'mytool.cli' is not a plain module:function"),
+    ],
+    ids=["no-script", "not-module-function"],
+)
+def test_a_refusal_without_entry_or_table_names_no_option(scripts: dict[str, str], start: str) -> None:
+    with pytest.raises(ConfigurationError) as caught:
+        plan_build(
+            _scripts_config(scripts),
+            requested=("windows-x86_64",),
+            entry="",
+            dirty=False,
+            settings=NuitkaSettings(),
+            paths=_ALL_PATHS,
+        )
+
+    assert str(caught.value).startswith(start)
+    assert "--entry" not in str(caught.value)
+
+
+@pytest.mark.os_agnostic
+def test_a_refusal_of_an_entry_option_names_the_option() -> None:
+    with pytest.raises(ConfigurationError) as caught:
+        plan_build(
+            _scripts_config({}),
+            requested=("windows-x86_64",),
+            entry="mytool",
+            dirty=False,
+            settings=NuitkaSettings(),
+            paths=_ALL_PATHS,
+        )
+
+    assert str(caught.value) == "--entry: an executable runs a console script, and [project.scripts] declares none"

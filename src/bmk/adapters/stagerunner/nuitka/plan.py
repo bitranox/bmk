@@ -146,7 +146,8 @@ def _chosen_executables(
     """
     if table is not None and not entry:
         return table.executables
-    name, entry_point = resolve_entry(entry, scripts=scripts)
+    # Without --entry the first script is taken, so a refusal must not name an option nobody passed.
+    name, entry_point = resolve_entry(entry, scripts=scripts, where="--entry" if entry else "")
     listed = table.executable(name) if table is not None else None
     return (listed or NuitkaExecutable(entry=name, entry_point=entry_point),)
 
