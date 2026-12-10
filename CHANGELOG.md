@@ -6,6 +6,19 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Added
+
+- `[tool.bmk.nuitka] executables` builds several executables from one project, each for every
+  target, such as a console program and a window program from the same code:
+  `executables = [{ entry = "mytool" }, { entry = "mytoolw", nuitka-args = ["--windows-console-mode=disable"] }]`.
+  An item's own `nuitka-args` come after the table's. Each executable's files are named after its
+  entry, and `make release` attaches all of them, listed in one `release.json` and one
+  `SHA256SUMS`. An unknown key in an item, an entry listed twice, an empty list and `entry` beside
+  `executables` are refused. `bmk build-exe --entry NAME` builds only that executable, with its own
+  arguments when the table lists it. The `build-exe` JSON manifest adds `entries` and an `entry` on
+  each asset and failure; a table without `executables` builds exactly as before. A window program
+  must exit 0 on `--version` without a console, since every build runs it once as a smoke test.
+
 ## [3.39.1] - 2026-12-07
 
 ### Changed

@@ -318,9 +318,28 @@ include-package-data = true     # optional: ship the entry package's data files 
 | Key | Default | Meaning |
 |---|---|---|
 | `targets` | required, at least one | Target names, each once: `windows-x86_64`, `linux-x86_64-manylinux`, `linux-x86_64-manylinux_2_<N>`, `linux-x86_64-debian`, `linux-x86_64-debian-<codename>`. An `aarch64` target is accepted here and refused when it would build. |
-| `entry` | the first `[project.scripts]` entry | The console script the executable runs. Its value must be `module:function` (no extras, no attribute after the colon). |
-| `nuitka-args` | none | Extra Nuitka arguments. `--mode`, `--onefile`, `--standalone`, `--output-dir` and `--output-filename` are refused: bmk sets them. |
-| `include-package-data` | `true` | bmk passes `--include-package-data=<package>` for the top-level package of the entry point, so a package that reads its own data files at run time (a `defaultconfig.toml`) works compiled. `false` leaves it out; a `nuitka-args` entry for that package, with or without a `:pattern`, replaces bmk's. |
+| `entry` | the first `[project.scripts]` entry | The console script the executable runs. Its value must be `module:function` (no extras, no attribute after the colon). Not together with `executables`. |
+| `executables` | one executable, from `entry` | Several executables, each built for every target: a list of tables with `entry` (required, a `[project.scripts]` name, each listed once) and `nuitka-args` (optional, passed after the table's own `nuitka-args`, the same flags refused). An empty list or an unknown key in an item is refused. |
+| `nuitka-args` | none | Extra Nuitka arguments for every executable. `--mode`, `--onefile`, `--standalone`, `--output-dir` and `--output-filename` are refused: bmk sets them. |
+| `include-package-data` | `true` | bmk passes `--include-package-data=<package>` for the top-level package of each entry point, so a package that reads its own data files at run time (a `defaultconfig.toml`) works compiled. `false` leaves it out; a `nuitka-args` entry for that package, with or without a `:pattern`, in the table or in the executable's own list, replaces bmk's. |
+
+A project that ships two executables from the same code, such as a console program and a window
+program (the `python.exe` and `pythonw.exe` pair), lists them under `executables`:
+
+```toml
+[tool.bmk.nuitka]
+targets = ["windows-x86_64"]
+nuitka-args = ["--enable-plugin=tk-inter"]   # every executable
+executables = [
+    { entry = "mytool" },
+    { entry = "mytoolw", nuitka-args = ["--windows-console-mode=disable"] },
+]
+```
+
+Each executable's files are named after its entry (`mytool-1.2.3-windows-x86_64.exe`,
+`mytoolw-1.2.3-windows-x86_64.exe`). Every build runs the executable once with `--version` and
+fails that target when it does not exit 0, so a window program must also exit 0 on `--version`
+without a console.
 
 Unlike the rest of this page, this table is strict: an unknown or misspelt key, a malformed value
 or an unknown target is refused (`bmk build-exe` exits 78, `make release` stops before it pushes)

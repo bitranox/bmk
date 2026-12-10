@@ -44,7 +44,11 @@ _CANNOT_RUN = 2
     metavar="TARGET",
     help="Build only this target (repeatable), listed in the project's table or not, e.g. linux-x86_64-debian.",
 )
-@option("--entry", default="", help="The [project.scripts] name to compile; default the table's, else the first.")
+@option(
+    "--entry",
+    default="",
+    help="Build only this [project.scripts] name; default every executable of the table, else the first script.",
+)
 @option(
     "--out",
     "out_dir",

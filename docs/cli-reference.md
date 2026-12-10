@@ -126,6 +126,8 @@ targets the project's `[tool.bmk.nuitka]` table lists (see
 [pyproject-reference.md](pyproject-reference.md#executables-toolbmknuitka)), or only the ones
 `--target` names, listed in the table or not. A project without the table can still test-build with
 `--target`; the executable then runs the first `[project.scripts]` entry, or the one `--entry` names.
+A table with `executables` builds each of them for every target; `--entry NAME` builds only that
+one, with its own `nuitka-args` when the table lists it.
 
 Targets are `<os>-<arch>[-<base>]`:
 
@@ -145,7 +147,8 @@ tree) are copied in, a venv is synced from `uv.lock` (`uv sync --frozen --no-dev
 install when there is no lock), Nuitka compiles in onefile mode, and the result must answer
 `--version` before it counts. The glibc in the file name is read inside the container. The Windows
 target goes through the same share and agent as [test-windows](#test-windows) and is smoke-tested
-the same way on the Windows host.
+the same way on the Windows host. A window program (`--windows-console-mode=disable`) gets the same
+smoke test, so it must exit 0 on `--version` without a console.
 
 Every executable is compiled on ONE Python minor, `nuitka.python` (default `3.15`), and the project
 must declare its `Programming Language :: Python :: X.Y` classifier; without it nothing builds.
@@ -156,13 +159,15 @@ A build from a working tree with uncommitted changes carries `+dirty` after the 
 cached. A clean tree's build is cached in `<git common dir>/bmk/nuitka/cache` (the newest 4 keys
 kept); building the same commit with the same settings again copies it from there.
 
-Output is a JSON manifest (`ok`, `entry`, `version`, `dirty`, `assets` with `target`, `file`,
-`glibc`, `size` and `sha256`, and `failed` with each failure's last log lines), or with `--human`
-one line per executable, the build logs streaming to stderr as they come.
+Output is a JSON manifest (`ok`, `entry`, `entries`, `version`, `dirty`, `assets` with `entry`,
+`target`, `file`, `glibc`, `size` and `sha256`, and `failed` with each failure's `entry`, `target`,
+`problem` and last log lines), or with `--human` one line per executable, the build logs streaming
+to stderr as they come. `entries` lists every executable the run built, and `entry` is the first of
+them. With several executables, a `--human` failure line names the executable before the target.
 
 |  |  |
 |---|---|
-| **Options** | `--target TARGET` (repeatable)  -  build only these; `--entry NAME`  -  the `[project.scripts]` name to compile; `--out DIR`  -  default `dist/exe`; `--list-targets`  -  the target forms and which build here; `--human`  -  text output |
+| **Options** | `--target TARGET` (repeatable)  -  build only these; `--entry NAME`  -  build only this `[project.scripts]` name; `--out DIR`  -  default `dist/exe`; `--list-targets`  -  the target forms and which build here; `--human`  -  text output |
 | **Make** | `make build-exe`, `make build-exe TARGET=linux-x86_64-debian`, `make build-exe TARGET="windows-x86_64 linux-x86_64-manylinux"` |
 | **Config** | `[nuitka]`: `python`, `nuitka`, `manylinux_image`, `debian_newest`, `timeout_seconds` (per target); `[windows]` for the Windows target |
 | **Needs** | Linux targets: docker and uv on PATH. Windows target: bmk's `[windows]` section and a project below `windows.local_share_root` |
@@ -333,7 +338,7 @@ committed tree keeps the same tree, so it keeps the pass. Run `make test-all` on
 
 A project with a `[tool.bmk.nuitka]` table also gets its executables attached. The release's first
 stage, `build_exe`, requires `gh` on PATH, a clean work tree (untracked files count: the build
-copies them) and the `test-all` pass, then builds every target of the table as
+copies them) and the `test-all` pass, then builds every executable of the table for every target as
 [build-exe](#build-exe) does, from the cache when the same commit was built before. A target that
 fails stops the release before anything is pushed or tagged. The executables, a `SHA256SUMS` file
 and a manifest bound to the commit's tree and version wait in `<git common dir>/bmk/nuitka/release`;
