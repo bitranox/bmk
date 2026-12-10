@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [3.40.0] - 2026-12-10
+
 ### Added
 
 - `[tool.bmk.nuitka] executables` builds several executables from one project, each for every
