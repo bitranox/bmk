@@ -5,18 +5,20 @@ from __future__ import annotations
 import io
 import os
 import subprocess
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import orjson
 import pytest
 
+from bmk.adapters.stagerunner.bounded import Bounded
 from bmk.adapters.stagerunner.nuitka.command import BuildExeOptions, Machine, build_exe, describe_targets
 from bmk.adapters.stagerunner.nuitka.result import BuildResult, measure
 from bmk.domain.enums import ExeOS
 from bmk.domain.errors import RefusalError
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    from collections.abc import Callable
 
     from bmk.domain.exe_target import ExeTarget
 
@@ -36,10 +38,33 @@ def _git(repo: Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
 
 
-def _repo(root: Path) -> Path:
+_TWO_EXECUTABLES = """\
+[project]
+name = "mytool"
+version = "1.2.3"
+classifiers = ["Programming Language :: Python :: 3.15"]
+
+[project.scripts]
+mytool = "mytool.cli:main"
+mytoolw = "mytool.cli:main"
+
+[tool.bmk.nuitka]
+targets = ["linux-x86_64-manylinux"]
+nuitka-args = ["--enable-plugin=tk-inter"]
+executables = [
+    { entry = "mytool" },
+    { entry = "mytoolw", nuitka-args = ["--windows-console-mode=disable"] },
+]
+"""
+_DATA = "--include-package-data=mytool"
+_SHARED = "--enable-plugin=tk-inter"
+_WINDOW = "--windows-console-mode=disable"
+
+
+def _repo(root: Path, *, pyproject: str = _PYPROJECT) -> Path:
     (root / "src" / "mytool").mkdir(parents=True)
     (root / "src" / "mytool" / "cli.py").write_text("def main(): pass\n", encoding="utf-8")
-    (root / "pyproject.toml").write_text(_PYPROJECT, encoding="utf-8")
+    (root / "pyproject.toml").write_text(pyproject, encoding="utf-8")
     (root / ".gitignore").write_text("dist/\n", encoding="utf-8")
     _git(root, "init", "-q")
     _git(root, "add", "-A")
@@ -62,6 +87,23 @@ class _FakeBuilder:
         binary.write_bytes(target.name.encode())
         size, sha256 = measure(binary)
         return BuildResult(ok=True, path=binary, glibc="" if windows else "2.28", size=size, sha256=sha256)
+
+
+class _FakeDocker:
+    """Stands in for ``docker run``: writes the binary the build script would and records what it was asked."""
+
+    def __init__(self) -> None:
+        self.builds: list[tuple[str, str, tuple[str, ...]]] = []
+
+    def __call__(self, argv: list[str], *, container: str, timeout: float, on_line: Callable[[str], None]) -> Bounded:
+        script = argv.index("sh")
+        name, entry_point, args = argv[script + 3], argv[script + 4], tuple(argv[script + 6 :])
+        self.builds.append((name, entry_point, args))
+        mounts = [argv[at + 1] for at, arg in enumerate(argv) if arg == "-v"]
+        out_dir = Path(next(m for m in mounts if m.endswith(":/out")).removesuffix(":/out"))
+        (out_dir / name).write_bytes(" ".join((name, *args)).encode())
+        on_line(f"BMK_NUITKA_RESULT glibc=2.28 file={name}")
+        return Bounded(rc=0, timed_out=False)
 
 
 def _machine(project: Path, builder: _FakeBuilder) -> Machine:
@@ -274,3 +316,33 @@ def test_a_clean_build_prunes_the_cache_to_the_entries_used_last(tmp_path: Path)
     assert len(kept) == 4
     assert {"e2", "e3", "e4"} <= kept
     assert kept.isdisjoint({"e0", "e1"})
+
+
+@pytest.mark.os_agnostic
+def test_each_executable_is_built_with_its_own_arguments_and_cached_apart(tmp_path: Path) -> None:
+    project = _repo(tmp_path / "proj", pyproject=_TWO_EXECUTABLES)
+    docker = _FakeDocker()
+    machine = Machine(docker=True, uv_binary=project / "uv", docker_runner=docker)
+    dist = project / "dist" / "exe"
+
+    for run in range(2):
+        out = io.StringIO()
+        code = build_exe(project, BuildExeOptions(), sections=_NO_WINDOWS, out=out, machine=machine)
+        manifest = orjson.loads(out.getvalue())
+        console = (dist / "mytool-1.2.3-linux-x86_64-glibc2.28").read_bytes()
+        window = (dist / "mytoolw-1.2.3-linux-x86_64-glibc2.28").read_bytes()
+        (project / "dist").rename(tmp_path / f"dist{run}")
+
+        assert code == 0
+        assert [Path(a["file"]).name for a in manifest["assets"]] == [
+            "mytool-1.2.3-linux-x86_64-glibc2.28",
+            "mytoolw-1.2.3-linux-x86_64-glibc2.28",
+        ]
+        assert console == f"mytool {_DATA} {_SHARED}".encode()
+        assert window == f"mytoolw {_DATA} {_SHARED} {_WINDOW}".encode()
+
+    assert docker.builds == [
+        ("mytool", "mytool.cli:main", (_DATA, _SHARED)),
+        ("mytoolw", "mytool.cli:main", (_DATA, _SHARED, _WINDOW)),
+    ]
+    assert len(list((project / ".git" / "bmk" / "nuitka" / "cache").iterdir())) == 2

@@ -44,7 +44,7 @@ from ..windows.gate import WindowsRefusedError, read_password, share_relative_pa
 from ..windows.settings import parse_windows_config
 from .builders import DispatchingBuilder, EntryBuilders
 from .cache import CachedBuilder, cache_key, prune_cache
-from .linux import image_for
+from .linux import docker_run, image_for
 from .plan import BuildPaths, BuildPlan, plan_build
 from .run import RunReport, TargetBuilder, run_builds
 from .settings import NuitkaSettings, parse_nuitka_settings
@@ -57,6 +57,7 @@ if TYPE_CHECKING:
 
     from ..output import OutputSink, SupportsWrite
     from ..windows.settings import WindowsConfig, WindowsSettings
+    from .linux import DockerRun
     from .plan import ExecutablePlan
 
 __all__ = [
@@ -97,12 +98,15 @@ class Machine(NamedTuple):
         uv_binary: The uv binary to mount into Linux containers; None when there is none.
         owner: ``uid:gid`` a Linux binary is handed back to; empty on Windows.
         builder: Replaces the production builder (tests); None builds for real.
+        docker_runner: Runs one Linux build container; a test replaces it to see what each
+            executable's build is asked for while the production builders stay in place.
     """
 
     docker: bool
     uv_binary: Path | None
     owner: str = ""
     builder: TargetBuilder | None = None
+    docker_runner: DockerRun = docker_run
 
     @classmethod
     def detect(cls) -> Machine:
@@ -203,6 +207,7 @@ def build_targets(
             owner=machine.owner,
             windows=windows.settings,
             password=password,
+            docker=machine.docker_runner,
         )
 
     cache_root = work_root / "cache"

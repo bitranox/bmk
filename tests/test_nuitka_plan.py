@@ -24,7 +24,7 @@ def _config(
             "name": "mytool",
             "version": version,
             "classifiers": _CLASSIFIERS if classifiers is None else classifiers,
-            "scripts": {"mytool": "mytool.cli:main", "mytool-admin": "mytool.admin:main"},
+            "scripts": {"mytool": "mytool.cli:main", "mytool-admin": "mytool.admin:main", "mytoolw": "mytool.gui:main"},
         },
     }
     if table is not None:
@@ -57,6 +57,78 @@ def test_the_table_decides_targets_entry_and_extra_arguments() -> None:
     assert (_only(plan).entry, _only(plan).entry_point) == ("mytool-admin", "mytool.admin:main")
     assert _only(plan).nuitka_args == ("--include-package-data=mytool", "--lto=no")
     assert (plan.version, plan.dirty) == ("1.2.3", False)
+
+
+_TWO_EXECUTABLES = {
+    "targets": ["windows-x86_64", "linux-x86_64-manylinux"],
+    "nuitka-args": ["--enable-plugin=tk-inter"],
+    "executables": [{"entry": "mytool"}, {"entry": "mytoolw", "nuitka-args": ["--windows-console-mode=disable"]}],
+}
+_DATA = "--include-package-data=mytool"
+_SHARED = "--enable-plugin=tk-inter"
+_WINDOW = "--windows-console-mode=disable"
+
+
+@pytest.mark.os_agnostic
+def test_every_listed_executable_gets_the_shared_arguments_then_its_own() -> None:
+    plan = plan_build(
+        _config(table=_TWO_EXECUTABLES),
+        requested=(),
+        entry="",
+        dirty=False,
+        settings=NuitkaSettings(),
+        paths=_ALL_PATHS,
+    )
+
+    assert plan.targets == _targets("windows-x86_64", "linux-x86_64-manylinux")
+    assert plan.executables == (
+        ExecutablePlan(entry="mytool", entry_point="mytool.cli:main", nuitka_args=(_DATA, _SHARED)),
+        ExecutablePlan(entry="mytoolw", entry_point="mytool.gui:main", nuitka_args=(_DATA, _SHARED, _WINDOW)),
+    )
+
+
+@pytest.mark.os_agnostic
+def test_an_executable_s_own_package_data_flag_replaces_bmk_s_for_that_executable_only() -> None:
+    own = "--include-package-data=mytool:*.toml"
+    table = {
+        "targets": ["windows-x86_64"],
+        "executables": [{"entry": "mytool"}, {"entry": "mytoolw", "nuitka-args": [own]}],
+    }
+
+    plan = plan_build(
+        _config(table=table), requested=(), entry="", dirty=False, settings=NuitkaSettings(), paths=_ALL_PATHS
+    )
+
+    assert [executable.nuitka_args for executable in plan.executables] == [(_DATA,), (own,)]
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        (
+            "mytoolw",
+            ExecutablePlan(entry="mytoolw", entry_point="mytool.gui:main", nuitka_args=(_DATA, _SHARED, _WINDOW)),
+        ),
+        ("mytool", ExecutablePlan(entry="mytool", entry_point="mytool.cli:main", nuitka_args=(_DATA, _SHARED))),
+        (
+            "mytool-admin",
+            ExecutablePlan(entry="mytool-admin", entry_point="mytool.admin:main", nuitka_args=(_DATA, _SHARED)),
+        ),
+    ],
+    ids=["listed-with-own-args", "listed-without-own-args", "not-listed"],
+)
+def test_an_explicit_entry_builds_that_executable_alone(entry: str, expected: ExecutablePlan) -> None:
+    plan = plan_build(
+        _config(table=_TWO_EXECUTABLES),
+        requested=(),
+        entry=entry,
+        dirty=False,
+        settings=NuitkaSettings(),
+        paths=_ALL_PATHS,
+    )
+
+    assert plan.executables == (expected,)
 
 
 @pytest.mark.os_agnostic

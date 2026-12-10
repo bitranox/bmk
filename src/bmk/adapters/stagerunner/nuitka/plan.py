@@ -24,8 +24,10 @@ from bmk.domain.version import parse_project_version
 from .settings import NuitkaExecutable, load_nuitka_project, require_build_python, resolve_entry
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from ..helpers._toml_config import PyprojectConfig
-    from .settings import NuitkaSettings
+    from .settings import NuitkaProject, NuitkaSettings
 
 __all__ = ["BuildPaths", "BuildPlan", "ExecutablePlan", "plan_build"]
 
@@ -94,7 +96,8 @@ def plan_build(
     Args:
         config: The project's ``pyproject.toml``.
         requested: Target names from ``--target``; empty builds the table's list.
-        entry: A console script from ``--entry``; empty takes the table's, else the first one.
+        entry: A console script from ``--entry``, built alone (with its own Nuitka arguments when
+            the table lists it); empty builds the table's executables, else the first script.
         dirty: Whether the working tree has uncommitted changes.
         settings: bmk's ``[nuitka]`` section.
         paths: The build paths this machine has.
@@ -116,11 +119,7 @@ def plan_build(
         raise ConfigurationError("no targets: list them in [tool.bmk.nuitka] targets or pass --target")
     # The version names every executable, so it must be one bmk also tags and releases.
     version = str(parse_project_version(config.project.version))
-    if entry or table is None:
-        name, entry_point = resolve_entry(entry, scripts=scripts)
-        chosen: tuple[NuitkaExecutable, ...] = (NuitkaExecutable(entry=name, entry_point=entry_point),)
-    else:
-        chosen = table.executables
+    chosen = _chosen_executables(table, entry=entry, scripts=scripts)
     require_build_python(_declared_minors(config.project.classifiers), python=settings.python)
     _require_build_paths(targets, paths)
     shared = table.nuitka_args if table else ()
@@ -131,6 +130,20 @@ def plan_build(
         version=version,
         dirty=dirty,
     )
+
+
+def _chosen_executables(
+    table: NuitkaProject | None, *, entry: str, scripts: Mapping[str, str]
+) -> tuple[NuitkaExecutable, ...]:
+    """The executables to build: the one ``--entry`` names, else the table's, else the first script.
+
+    An entry the table lists keeps its own Nuitka arguments; any other gets only the table's.
+    """
+    if table is not None and not entry:
+        return table.executables
+    name, entry_point = resolve_entry(entry, scripts=scripts)
+    listed = table.executable(name) if table is not None else None
+    return (listed or NuitkaExecutable(entry=name, entry_point=entry_point),)
 
 
 def _executable_plan(executable: NuitkaExecutable, shared: tuple[str, ...], *, with_data: bool) -> ExecutablePlan:

@@ -116,6 +116,108 @@ def test_a_table_that_is_not_a_table_is_refused() -> None:
         load_nuitka_project({"nuitka": ["windows-x86_64"]}, scripts=_SCRIPTS)
 
 
+_TWO_SCRIPTS = {"mytool": "mytool.cli:main", "mytoolw": "mytool.gui:main"}
+
+
+@pytest.mark.os_agnostic
+def test_executables_list_each_entry_with_its_own_arguments_after_the_shared_ones() -> None:
+    project = load_nuitka_project(
+        {
+            "nuitka": {
+                "targets": ["windows-x86_64"],
+                "nuitka-args": ["--enable-plugin=tk-inter"],
+                "executables": [
+                    {"entry": "mytool"},
+                    {"entry": "mytoolw", "nuitka-args": ["--windows-console-mode=disable"]},
+                ],
+            }
+        },
+        scripts=_TWO_SCRIPTS,
+    )
+
+    assert project is not None
+    assert project.executables == (
+        NuitkaExecutable(entry="mytool", entry_point="mytool.cli:main"),
+        NuitkaExecutable(
+            entry="mytoolw", entry_point="mytool.gui:main", nuitka_args=("--windows-console-mode=disable",)
+        ),
+    )
+    assert project.nuitka_args == ("--enable-plugin=tk-inter",)
+    assert project.executable("mytoolw") == project.executables[1]
+    assert project.executable("mytool-admin") is None
+
+
+_WINDOWS = ["windows-x86_64"]
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("table", "message"),
+    [
+        (
+            {"targets": _WINDOWS, "entry": "mytool", "executables": [{"entry": "mytoolw"}]},
+            "[tool.bmk.nuitka]: tool.bmk.nuitka: set entry or executables, not both "
+            "(with executables, every entry is listed there)",
+        ),
+        (
+            {"targets": _WINDOWS, "entry": "", "executables": [{"entry": "mytoolw"}]},
+            "[tool.bmk.nuitka]: tool.bmk.nuitka: set entry or executables, not both "
+            "(with executables, every entry is listed there)",
+        ),
+        (
+            {"targets": _WINDOWS, "executables": []},
+            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables: list at least one executable, or leave the key out",
+        ),
+        (
+            {"targets": _WINDOWS, "executables": [{"entry": "mytool"}, {"entry": "mytool"}]},
+            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables: entry 'mytool' is listed twice",
+        ),
+        (
+            {"targets": _WINDOWS, "executables": ["mytool"]},
+            '[tool.bmk.nuitka]: tool.bmk.nuitka.executables: each item is a table such as { entry = "mytool" }',
+        ),
+        (
+            {"targets": _WINDOWS, "executables": [{"nuitka-args": ["--lto=no"]}]},
+            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables.entry: Field required",
+        ),
+        (
+            {"targets": _WINDOWS, "executables": [{"entry": ""}]},
+            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables.entry: String should have at least 1 character",
+        ),
+        (
+            {"targets": _WINDOWS, "executables": [{"entry": "mytool", "nuitka_args": ["--lto=no"]}]},
+            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables.nuitka_args: Extra inputs are not permitted",
+        ),
+        (
+            {"targets": _WINDOWS, "executables": [{"entry": "mytool", "nuitka-args": ["--output-filename=x"]}]},
+            "[tool.bmk.nuitka]: tool.bmk.nuitka.executables.nuitka-args: "
+            "--output-filename is set by bmk (onefile, its own output directory and file name)",
+        ),
+        (
+            {"targets": _WINDOWS, "executables": [{"entry": "mytool"}, {"entry": "nope"}]},
+            "[tool.bmk.nuitka] executables: entry 'nope' is not in [project.scripts] (declared: 'mytool', 'mytoolw')",
+        ),
+    ],
+    ids=[
+        "entry-and-executables",
+        "empty-entry-and-executables",
+        "empty-list",
+        "entry-twice",
+        "item-not-a-table",
+        "item-without-entry",
+        "item-empty-entry",
+        "item-unknown-key",
+        "item-reserved-flag",
+        "item-unknown-entry",
+    ],
+)
+def test_a_bad_executables_list_is_refused_in_one_line_naming_its_key(table: dict[str, Any], message: str) -> None:
+    with pytest.raises(ConfigurationError) as caught:
+        load_nuitka_project({"nuitka": table}, scripts=_TWO_SCRIPTS)
+
+    assert str(caught.value) == message
+
+
 @pytest.mark.os_agnostic
 def test_an_entry_resolves_without_the_table() -> None:
     assert resolve_entry("", scripts=_SCRIPTS) == ("mytool", "mytool.cli:main")

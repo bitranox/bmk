@@ -22,7 +22,16 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Annotated, Any, cast
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StrictBool,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from bmk.domain.errors import ConfigurationError, RefusalError
 from bmk.domain.exe_target import ExeTarget
@@ -57,6 +66,40 @@ def _target_list(value: object) -> object:
     return tuple(ExeTarget.parse(name) if isinstance(name, str) else name for name in names)
 
 
+def _item_table(value: object) -> object:
+    # A bare string or number as an item would otherwise be refused in the validation library's
+    # words, which name bmk's private model; say what an item looks like instead.
+    if isinstance(value, Mapping):
+        return cast("Mapping[str, object]", value)
+    msg = 'each item is a table such as { entry = "mytool" }'
+    raise ValueError(msg)
+
+
+def _refuse_reserved(args: tuple[str, ...]) -> tuple[str, ...]:
+    """``args`` unchanged, or a refusal naming the first flag bmk sets itself."""
+    for arg in args:
+        flag = arg.split("=", 1)[0]
+        if flag in _RESERVED_ARGS:
+            msg = f"{flag} is set by bmk (onefile, its own output directory and file name)"
+            raise ValueError(msg)
+    return args
+
+
+class _ExecutableTable(BaseModel):
+    """One item of ``executables`` as written; an unknown key is refused so a misspelt one cannot hide."""
+
+    # No populate_by_name: written as TOML only, so nuitka_args is a misspelling, not a field.
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    entry: Annotated[str, Field(min_length=1)]
+    nuitka_args: tuple[str, ...] = Field(default=(), alias="nuitka-args")
+
+    @field_validator("nuitka_args", mode="after")
+    @classmethod
+    def _not_reserved(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return _refuse_reserved(value)
+
+
 class _ProjectTable(BaseModel):
     """The table as written; an unknown key is refused so a misspelt one cannot hide."""
 
@@ -64,6 +107,7 @@ class _ProjectTable(BaseModel):
 
     targets: Annotated[tuple[ExeTarget, ...], BeforeValidator(_target_list), Field(min_length=1)]
     entry: str = ""
+    executables: tuple[Annotated[_ExecutableTable, BeforeValidator(_item_table)], ...] = ()
     nuitka_args: tuple[str, ...] = Field(default=(), alias="nuitka-args")
     include_package_data: StrictBool = Field(default=True, alias="include-package-data")
 
@@ -81,12 +125,31 @@ class _ProjectTable(BaseModel):
     @field_validator("nuitka_args", mode="after")
     @classmethod
     def _not_reserved(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        for arg in value:
-            flag = arg.split("=", 1)[0]
-            if flag in _RESERVED_ARGS:
-                msg = f"{flag} is set by bmk (onefile, its own output directory and file name)"
+        return _refuse_reserved(value)
+
+    @field_validator("executables", mode="after")
+    @classmethod
+    def _entries_once(cls, value: tuple[_ExecutableTable, ...]) -> tuple[_ExecutableTable, ...]:
+        # Runs only when the key is written, so an empty list here was written, not defaulted.
+        if not value:
+            msg = "list at least one executable, or leave the key out"
+            raise ValueError(msg)
+        seen: set[str] = set()
+        for item in value:
+            if item.entry in seen:
+                msg = f"entry {item.entry!r} is listed twice"
                 raise ValueError(msg)
+            seen.add(item.entry)
         return value
+
+    @model_validator(mode="after")
+    def _one_way_to_name_entries(self) -> _ProjectTable:
+        # An entry beside the list would leave a reader guessing which one builds; the list wins
+        # nothing silently, so both together are refused.
+        if self.executables and "entry" in self.model_fields_set:
+            msg = "set entry or executables, not both (with executables, every entry is listed there)"
+            raise ValueError(msg)
+        return self
 
 
 class NuitkaExecutable(BaseModel):
@@ -122,6 +185,10 @@ class NuitkaProject(BaseModel):
     executables: tuple[NuitkaExecutable, ...]
     nuitka_args: tuple[str, ...] = ()
     include_package_data: bool = True
+
+    def executable(self, entry: str) -> NuitkaExecutable | None:
+        """The listed executable whose entry is ``entry``, or None when none is."""
+        return next((executable for executable in self.executables if executable.entry == entry), None)
 
 
 class NuitkaSettings(BaseModel):
@@ -201,13 +268,24 @@ def load_nuitka_project(tool_bmk: Mapping[str, Any], *, scripts: Mapping[str, st
     except ValidationError as exc:
         problems = "; ".join(_problem("tool.bmk.nuitka", item) for item in exc.errors(include_url=False))
         raise ConfigurationError(f"{_TABLE}: {problems}") from None
-    entry, entry_point = resolve_entry(table.entry, scripts=scripts, where=_TABLE)
     return NuitkaProject(
         targets=table.targets,
-        executables=(NuitkaExecutable(entry=entry, entry_point=entry_point),),
+        executables=_executables(table, scripts=scripts),
         nuitka_args=table.nuitka_args,
         include_package_data=table.include_package_data,
     )
+
+
+def _executables(table: _ProjectTable, *, scripts: Mapping[str, str]) -> tuple[NuitkaExecutable, ...]:
+    """The table's executables with their entries resolved: the listed ones, else the one ``entry`` names."""
+    if not table.executables:
+        entry, entry_point = resolve_entry(table.entry, scripts=scripts, where=_TABLE)
+        return (NuitkaExecutable(entry=entry, entry_point=entry_point),)
+    resolved: list[NuitkaExecutable] = []
+    for item in table.executables:
+        entry, entry_point = resolve_entry(item.entry, scripts=scripts, where=f"{_TABLE} executables")
+        resolved.append(NuitkaExecutable(entry=entry, entry_point=entry_point, nuitka_args=item.nuitka_args))
+    return tuple(resolved)
 
 
 def resolve_entry(entry: str, *, scripts: Mapping[str, str], where: str = "--entry") -> tuple[str, str]:
