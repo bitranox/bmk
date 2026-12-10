@@ -23,8 +23,9 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ### Changed
 
-- The `build-exe` cache keeps the 4 commits built last, each with every executable's entry, and
-  never prunes the commit a run just built. The cache key now includes the executable's name, so
+- The `build-exe` cache keeps the 4 working trees used last, each with every entry it holds, and
+  never prunes the tree a run just built. A build copied from the cache counts as use, and two
+  commits with the same tree share one place. The cache key now includes the executable's name, so
   the first clean build after updating bmk compiles afresh.
 
 ### Fixed
@@ -33,6 +34,10 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   a plain file name - a letter or digit first, then only letters, digits and `. _ + -`, at most 64
   characters - before anything is built. A name such as an absolute path used to be joined onto the
   output directory, and the file it named was deleted before the build.
+- `build-exe` and `make release` refuse, before anything is built and with exit 22, a
+  `[project].version` that cannot go into an executable's file names: one with an epoch (`1!2.0`)
+  or longer than 105 characters, whatever the executable's name. An epoch, or a long version beside
+  a long executable name, used to pass the plan, and then every build failed on its asset name.
 
 ## [3.39.1] - 2026-12-07
 

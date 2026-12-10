@@ -322,6 +322,44 @@ def test_a_version_bmk_will_not_release_is_refused_before_anything_builds(versio
         )
 
 
+#: Canonical PEP 440 versions bmk would release that no asset name can carry: an epoch's ``!`` is
+#: outside the file-name characters, and 107 characters is past what a 64-character entry leaves.
+_VERSION_WITH_EPOCH = "1!1.2.3"
+_VERSION_TOO_LONG = "1." + "0." * 52 + "1"
+_VERSION_LONGEST = "1." + "0." * 51 + "1"
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("version", [_VERSION_WITH_EPOCH, _VERSION_TOO_LONG], ids=["epoch", "107-characters"])
+def test_a_version_that_cannot_name_a_file_is_refused_before_anything_builds(version: str) -> None:
+    """The asset name pattern would refuse it only after the build, so the plan refuses it first."""
+    with pytest.raises(InvalidProjectVersionError, match=r"cannot name an executable's files"):
+        plan_build(
+            _config(version=version),
+            requested=("windows-x86_64",),
+            entry="",
+            dirty=False,
+            settings=NuitkaSettings(),
+            paths=_ALL_PATHS,
+        )
+
+
+@pytest.mark.os_agnostic
+def test_the_longest_version_an_asset_name_carries_is_planned() -> None:
+    assert len(_VERSION_LONGEST) == 105
+
+    plan = plan_build(
+        _config(version=_VERSION_LONGEST),
+        requested=("windows-x86_64",),
+        entry="",
+        dirty=False,
+        settings=NuitkaSettings(),
+        paths=_ALL_PATHS,
+    )
+
+    assert plan.version == _VERSION_LONGEST
+
+
 def _scripts_config(scripts: dict[str, str]) -> PyprojectConfig:
     return PyprojectConfig.model_validate(
         {"project": {"name": "mytool", "version": "1.2.3", "classifiers": _CLASSIFIERS, "scripts": scripts}}

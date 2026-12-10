@@ -305,7 +305,8 @@ def test_a_dirty_tree_is_compiled_every_time_and_never_cached(tmp_path: Path) ->
 
 
 @pytest.mark.os_agnostic
-def test_a_clean_build_prunes_the_cache_to_the_entries_used_last(tmp_path: Path) -> None:
+def test_a_clean_build_prunes_the_cache_to_the_trees_used_last(tmp_path: Path) -> None:
+    """The planted names have no dash, so each is a tree of its own beside the run's tree."""
     project = _repo(tmp_path / "proj")
     cache = project / ".git" / "bmk" / "nuitka" / "cache"
     for age, name in enumerate(["e0", "e1", "e2", "e3", "e4"]):

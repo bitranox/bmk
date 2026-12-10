@@ -157,7 +157,8 @@ def test_every_setting_that_shapes_a_binary_changes_the_key() -> None:
 
 
 @pytest.mark.os_agnostic
-def test_pruning_keeps_the_entries_used_last(tmp_path: Path) -> None:
+def test_pruning_keeps_the_four_trees_used_last(tmp_path: Path) -> None:
+    """A key's tree is the text before its first dash; these names have none, so each is a tree."""
     root = tmp_path / "cache"
     for age, name in enumerate(["e0", "e1", "e2", "e3", "e4", "e5"]):
         entry = root / name
@@ -188,7 +189,7 @@ def test_a_hit_counts_as_use_for_pruning(tmp_path: Path) -> None:
 
 @pytest.mark.os_agnostic
 def test_pruning_keeps_the_trees_used_last_with_every_executable_s_entry(tmp_path: Path) -> None:
-    """One tree has one entry per executable; a kept tree keeps all of them."""
+    """A tree has one entry per executable and settings; a kept tree keeps all of them."""
     root = tmp_path / "cache"
     for age, tree in enumerate(["t0", "t1", "t2", "t3", "t4"]):
         for executable in ("e0", "e1"):

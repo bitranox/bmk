@@ -106,6 +106,16 @@ def test_a_windows_asset_refuses_a_glibc() -> None:
 
 
 @pytest.mark.os_agnostic
+def test_the_longest_entry_and_version_fit_the_longest_target_part() -> None:
+    """64 + 105 + 31: "-", "+dirty" and "-linux-aarch64-glibc2.NN" are the most a name adds."""
+    version = "1." + "0." * 51 + "1"
+
+    name = asset_name("e" * 64, version, ExeTarget.parse("linux-aarch64-debian"), glibc="2.99", dirty=True)
+
+    assert len(name) == 200
+
+
+@pytest.mark.os_agnostic
 @pytest.mark.parametrize(
     ("entry", "version"),
     [("my/tool", "1"), ("t", "1/../../evil"), ("t", "1\\x"), ("..", "1"), ("t", ""), ("t", "1 2"), ("a" * 190, "1")],

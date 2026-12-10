@@ -157,13 +157,18 @@ File names are `<entry>-<version>-windows-x86_64.exe` and `<entry>-<version>-lin
 A build from a working tree with uncommitted changes carries `+dirty` after the version
 (`mytool-1.2.3+dirty-linux-x86_64-glibc2.41`), so it cannot pass for a release file, and is never
 cached. A clean tree's build is cached in `<git common dir>/bmk/nuitka/cache`, one entry per
-executable, so two executables of one entry point are built apart. The 4 commits built last are
-kept, each with every executable's entry, and the commit a run just built is never pruned; building
-the same commit with the same settings again copies it from there.
+executable and per value of the `[nuitka]` settings, so two executables of one entry point are
+built apart and a changed setting builds afresh. The 4 working trees used last are kept, each with
+every entry it holds: a build copied from the cache counts as use, two commits with the same tree
+share one place, and the tree a run just built is never pruned. Building the same commit with the
+same settings again copies it from there.
 
 An executable's name (its `[project.scripts]` key) names its files, so it must be a plain file
 name: it starts with a letter or digit, holds only letters, digits and `. _ + -`, and is at most 64
-characters. Any other name is refused before anything is built, exit 78.
+characters. Any other name is refused before anything is built, exit 78, whether it comes from the
+table, an `executables` item, `--entry` or the first `[project.scripts]` name. The version goes into
+the file names too, so one with an epoch (`1!2.0`) or over 105 characters is refused before
+anything is built, exit 22.
 
 Output is a JSON manifest (`ok`, `entry`, `entries`, `version`, `dirty`, `assets` with `entry`,
 `target`, `file`, `glibc`, `size` and `sha256`, and `failed` with each failure's `entry`, `target`,
@@ -177,7 +182,7 @@ them. With several executables, a `--human` failure line names the executable be
 | **Make** | `make build-exe`, `make build-exe TARGET=linux-x86_64-debian`, `make build-exe TARGET="windows-x86_64 linux-x86_64-manylinux"` |
 | **Config** | `[nuitka]`: `python`, `nuitka`, `manylinux_image`, `debian_newest`, `timeout_seconds` (per target); `[windows]` for the Windows target |
 | **Needs** | Linux targets: docker and uv on PATH. Windows target: bmk's `[windows]` section and a project below `windows.local_share_root` |
-| **Exit codes** | `0` every target built, `1` a target failed (build or smoke test), `2` it cannot build here (no docker or uv, no Windows host, outside git, no classifier for `nuitka.python`, an aarch64 target), `22` a `[project].version` bmk would not release, `78` a bad target name, `[nuitka]` section or `[tool.bmk.nuitka]` table |
+| **Exit codes** | `0` every target built, `1` a target failed (build or smoke test), `2` it cannot build here (no docker or uv, no Windows host, outside git, no classifier for `nuitka.python`, an aarch64 target), `22` a `[project].version` bmk would not release or a file name cannot carry, `78` a bad target name, executable name, `[nuitka]` section or `[tool.bmk.nuitka]` table |
 
 ```bash
 bmk build-exe --list-targets

@@ -17,8 +17,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, NamedTuple
 
 from bmk.domain.enums import ExeArch, ExeOS
-from bmk.domain.errors import ConfigurationError, RefusalError
-from bmk.domain.exe_target import ExeTarget, ExeTargetError
+from bmk.domain.errors import ConfigurationError, InvalidProjectVersionError, RefusalError
+from bmk.domain.exe_target import ExeTarget, ExeTargetError, version_name_problem
 from bmk.domain.version import parse_project_version
 
 from .settings import NuitkaExecutable, load_nuitka_project, require_build_python, resolve_entry
@@ -108,7 +108,8 @@ def plan_build(
     Raises:
         ConfigurationError: No targets, a malformed or repeated target, a malformed table, or
             an entry that is not a console script.
-        InvalidProjectVersionError: ``[project].version`` is not one bmk would release.
+        InvalidProjectVersionError: ``[project].version`` is not one bmk would release, or one
+            an executable's file names cannot carry (an epoch, or over 105 characters).
         RefusalError: The project does not declare the build minor, or a target has no build
             path on this machine.
     """
@@ -117,8 +118,12 @@ def plan_build(
     targets = _requested_targets(requested) if requested else (table.targets if table else ())
     if not targets:
         raise ConfigurationError("no targets: list them in [tool.bmk.nuitka] targets or pass --target")
-    # The version names every executable, so it must be one bmk also tags and releases.
+    # The version names every executable, so it must be one bmk also tags and releases, and one
+    # every asset name can carry; the second is asked here so no build fails on its file name.
     version = str(parse_project_version(config.project.version))
+    version_problem = version_name_problem(version)
+    if version_problem is not None:
+        raise InvalidProjectVersionError(f'"{version}" {version_problem}')
     chosen = _chosen_executables(table, entry=entry, scripts=scripts)
     require_build_python(_declared_minors(config.project.classifiers), python=settings.python)
     _require_build_paths(targets, paths)

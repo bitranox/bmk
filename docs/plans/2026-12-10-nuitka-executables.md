@@ -2422,18 +2422,20 @@ is not in it, see Global Constraints).
 
 - [ ] **Step 6: Hand the skill text over (do not apply it here)**
 
-The devops-bmk skill page `skills/devops-bmk/references/windows-and-executables.md` (in this repo;
-the skills marketplace copy of devops-bmk carries only `SKILL.md` and no executables text) needs
-this addition, applied by whoever owns the skill, with the plugin version bump that a skill change
-requires. It was checked to apply cleanly to the page at `a2b46cb` (`git apply --check`):
+The devops-bmk skill page `skills/devops-bmk/references/windows-and-executables.md` in this repo
+has a twin in the skills marketplace, `plugins/bitranox/skills/devops-bmk/references/` (published
+there byte for byte the same), and the marketplace's repo gate refuses a commit that changes one
+copy without the other. Both need this addition, which also states the executable-name rule and how
+the cache keeps trees, applied together by whoever owns the skill, with the plugin version bump
+that a skill change requires. It applies cleanly to the page at `a2b46cb` (`git apply --check`):
 
 <!-- patch: handoff -->
 ````diff
 diff --git a/skills/devops-bmk/references/windows-and-executables.md b/skills/devops-bmk/references/windows-and-executables.md
-index b7d7d30..ddba24e 100644
+index b7d7d30..4ff16b9 100644
 --- a/skills/devops-bmk/references/windows-and-executables.md
 +++ b/skills/devops-bmk/references/windows-and-executables.md
-@@ -52,6 +52,26 @@ include-package-data = true # optional (default): ship the entry package's data
+@@ -52,6 +52,32 @@ include-package-data = true # optional (default): ship the entry package's data
    CLI that reads its own `defaultconfig.toml` runs compiled (without it the compile succeeds and
    the binary dies on start). `include-package-data = false` turns it off; a `nuitka-args` entry
    naming that package, with or without a `:pattern`, replaces bmk's flag.
@@ -2457,9 +2459,36 @@ index b7d7d30..ddba24e 100644
 +  arguments. The `build-exe` JSON adds `entries` and an `entry` on each asset and failure. Every
 +  build runs the executable once with `--version`, so a window program must exit 0 on `--version`
 +  without a console.
++- An executable's name (its `[project.scripts]` key) names its files, so it must be a plain file
++  name: a letter or digit first, then only letters, digits and `. _ + -`, at most 64 characters.
++  Any other name is refused before anything builds, exit 78, from `entry`, an `executables` item,
++  `ARGS="--entry NAME"` and the first `[project.scripts]` name alike. The version goes into the
++  file names too: one with an epoch (`1!2.0`) or over 105 characters is refused the same way, exit
++  22.
  
  - Targets are `<os>-<arch>[-<base>]`. Linux targets build in docker on this machine (docker and uv
    on PATH): `manylinux` is the oldest-glibc build (manylinux_2_28 by default, for old
+@@ -70,7 +96,9 @@ include-package-data = true # optional (default): ship the entry package's data
+   newer (the glibc of the container it was built in, read there), `mytool-1.2.3-windows-x86_64.exe`
+   on Windows. A build from a tree with uncommitted changes carries `+dirty` after the version
+   (`mytool-1.2.3+dirty-linux-x86_64-glibc2.41`) and is never cached; a clean tree's build is
+-  cached, so the same commit builds again in seconds.
++  cached, so the same commit builds again in seconds. The cache keeps the 4 working trees used
++  last, each with all its entries (one per executable and per `[nuitka]` settings), and never
++  the tree a run just built; a build copied from the cache counts as use.
+ - `make build-exe TARGET=linux-x86_64-debian-bookworm` (bmk: `bmk build-exe --target ...`, which
+   repeats) builds only the named targets, listed in the table or not, from the working tree as it
+   is; a project without the table can test-build this way too (the executable runs the first
+@@ -79,7 +107,8 @@ include-package-data = true # optional (default): ship the entry package's data
+   every target form and whether this machine can build it.
+ - Exit codes: 0 every target built, 1 a target failed (its last log lines are in the output), 2 it
+   cannot build here (no docker or uv, no `[windows]` host, no classifier for the build Python, an
+-  aarch64 target), 22 a `[project].version` bmk would not release, 78 a bad target name or table.
++  aarch64 target), 22 a `[project].version` bmk would not release or a file name cannot carry, 78
++  a bad target name, executable name or table.
+   Through `make` every failure reads 2, so run `bmk build-exe` when the code matters.
+ - `make release` on such a project also needs `gh`, a clean tree (untracked files count) and the
+   `test-all` pass; one failed target stops it before anything is pushed. When the upload fails after
 ````
 
 ---

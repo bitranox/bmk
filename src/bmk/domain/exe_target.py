@@ -36,10 +36,15 @@ ASSET_FILE_PATTERN = r"^[A-Za-z0-9_+-][A-Za-z0-9._+-]{0,199}$"
 _ASSET_FILE = re.compile(ASSET_FILE_PATTERN)
 #: The entry and the version each start the way a file name may, so neither can be empty or ``..``.
 _NAME_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
-#: The longest executable name. The asset name adds at most 30 characters to the entry and the
-#: version ("-", "+dirty", "-linux-aarch64-glibc2.NN" or "-windows-aarch64.exe"), so a 64-character
-#: entry leaves a version about 100 characters inside the 200 that ASSET_FILE_PATTERN allows.
+#: The most an asset name adds to the entry and the version: "-" (1), "+dirty" (6) and the longest
+#: target part, "-linux-aarch64-glibc2.NN" (24, with a two-digit glibc minor; the Windows part
+#: "-windows-aarch64.exe" is 20), so 1 + 6 + 24 = 31.
+_ASSET_SUFFIX_MAX = 31
+#: The longest executable name.
 ENTRY_NAME_MAX = 64
+#: The longest version an executable's files can carry: with the longest name and the longest
+#: suffix, 64 + 105 + 31 = 200, the most ASSET_FILE_PATTERN allows.
+VERSION_NAME_MAX = 200 - ENTRY_NAME_MAX - _ASSET_SUFFIX_MAX
 
 _PartEnum = TypeVar("_PartEnum", ExeOS, ExeArch)
 
@@ -172,6 +177,33 @@ def entry_name_problem(entry: str) -> str | None:
     )
 
 
+def version_name_problem(version: str) -> str | None:
+    """Why ``version`` cannot go into an executable's file names, or None when it can.
+
+    A canonical PEP 440 version bmk releases can still hold an epoch's ``!`` or run to any
+    length. :func:`asset_name` applies this rule to the version, so the plan refuses such a
+    version before anything is built rather than each build failing on its file name.
+
+    Args:
+        version: The project version, already canonical.
+
+    Returns:
+        None when the version fits every asset name, else the rule it breaks, worded to follow it.
+
+    Examples:
+        >>> version_name_problem("1.2.3rc1") is None
+        True
+        >>> version_name_problem("1!1.2.3").startswith("cannot name an executable's files")
+        True
+    """
+    if len(version) <= VERSION_NAME_MAX and _NAME_PART.fullmatch(version) is not None:
+        return None
+    return (
+        "cannot name an executable's files: it must start with a letter or digit, hold only "
+        f"letters, digits and . _ + - (an epoch's ! is none of them), and be at most {VERSION_NAME_MAX} characters"
+    )
+
+
 def asset_name(entry: str, version: str, target: ExeTarget, *, glibc: str | None, dirty: bool) -> str:
     """The file name an executable is uploaded under.
 
@@ -208,10 +240,19 @@ def asset_name(entry: str, version: str, target: ExeTarget, *, glibc: str | None
 
 def _plain_file_name(name: str, *, entry: str, version: str) -> str:
     """``name``, once it is a plain file name: it becomes a path under the output directory."""
-    parts_ok = entry_name_problem(entry) is None and _NAME_PART.fullmatch(version) is not None
+    parts_ok = entry_name_problem(entry) is None and version_name_problem(version) is None
     if not parts_ok or _ASSET_FILE.fullmatch(name) is None:
         raise ExeTargetError(f"{name!r} is not a plain file name (entry {entry!r}, version {version!r})")
     return name
 
 
-__all__ = ["ASSET_FILE_PATTERN", "ENTRY_NAME_MAX", "ExeTarget", "ExeTargetError", "asset_name", "entry_name_problem"]
+__all__ = [
+    "ASSET_FILE_PATTERN",
+    "ENTRY_NAME_MAX",
+    "VERSION_NAME_MAX",
+    "ExeTarget",
+    "ExeTargetError",
+    "asset_name",
+    "entry_name_problem",
+    "version_name_problem",
+]
