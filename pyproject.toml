@@ -155,7 +155,7 @@ os = ["ubuntu-latest", "windows-latest", "macos-latest"]
 
 [tool.uv]
 exclude-newer = "7 days"
-exclude-newer-package = {btx-lib-mail = false, lib-cli-exit-tools = false, lib-layered-config = false, lib-log-rich = false, bmk = false}
+exclude-newer-package = {btx-lib-mail = false, lib-cli-exit-tools = false, lib-layered-config = false, lib-log-rich = false, bmk = false, orjson = false}
 
 [project.urls]
 Homepage = "https://github.com/bitranox/bmk"
@@ -401,7 +401,12 @@ layers = [
 # the pip_audit stage now force-upgrades pip to the latest in the audited interpreter, so
 # the former pip CVEs cannot recur. Add an entry (with an inline note) only if a real,
 # unfixable env-only CVE is flagged.
-ignore-vulns = []
+ignore-vulns = [
+  "PYSEC-2026-4403",  # orjson 3.13.0: no fixed release yet, accepted until one ships
+  "PYSEC-2026-4404",  # orjson 3.13.0: no fixed release yet, accepted until one ships
+  "PYSEC-2026-4405",  # orjson 3.13.0: no fixed release yet, accepted until one ships
+  "PYSEC-2026-4406",  # orjson 3.13.0: no fixed release yet, accepted until one ships
+]
 
 [tool.bandit]
 # Skip warnings for subprocess usage in _shared.py and commit_cmd.py  -  these modules
