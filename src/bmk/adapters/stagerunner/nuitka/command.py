@@ -31,7 +31,7 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-import orjson
+import pydantic_core
 
 from bmk.domain.enums import ExeOS
 from bmk.domain.errors import RefusalError
@@ -335,7 +335,7 @@ def _render(plan: BuildPlan, report: RunReport, *, human: bool) -> str:
             for f in report.failed
         ],
     }
-    return orjson.dumps(document, option=orjson.OPT_INDENT_2).decode("utf-8") + "\n"
+    return pydantic_core.to_json(document, indent=2).decode("utf-8") + "\n"
 
 
 def describe_targets(sections: tuple[object, object], machine: Machine) -> str:

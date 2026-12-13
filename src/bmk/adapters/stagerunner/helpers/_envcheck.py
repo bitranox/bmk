@@ -33,7 +33,7 @@ import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-import orjson
+import pydantic_core
 
 from bmk.adapters.stagerunner.helpers._envmerge import merge_line
 from bmk.adapters.stagerunner.helpers._envscan import Cause, EnvSite, Origin, SourceIndex, Verdict, scan_file
@@ -241,7 +241,7 @@ def _print_json(report: EnvcheckReport, error: str | None = None) -> None:
     payload: dict[str, object] = {"findings": [asdict(f) for f in report.findings], "files": report.files}
     if error is not None:
         payload["error"] = error
-    print(orjson.dumps(payload).decode())
+    print(pydantic_core.to_json(payload).decode())
 
 
 def main(*, project_dir: Path | None = None, output_format: ToolOutputFormat = ToolOutputFormat.TEXT) -> int:

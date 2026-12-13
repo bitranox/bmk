@@ -15,7 +15,7 @@ import sys
 import textwrap
 from typing import TYPE_CHECKING
 
-import orjson
+import pydantic_core
 import pytest
 
 from bmk.adapters.stagerunner import tools
@@ -781,7 +781,7 @@ def test_json_mode_prints_one_object_and_exits_1_on_findings(tmp_path: Path) -> 
     done = _run_helper(tmp_path, "--output-format", "json")
 
     assert done.returncode == 1, done.stderr
-    payload = orjson.loads(done.stdout)
+    payload = pydantic_core.from_json(done.stdout)
     assert payload["files"] == 2
     [finding] = payload["findings"]
     assert set(finding) == {"path", "line", "call", "expression", "kind", "reason", "remedy"}
@@ -816,7 +816,7 @@ def test_a_clean_project_and_a_project_without_python_pass(tmp_path: Path, capsy
 
     assert main(project_dir=empty) == 0
     assert main(project_dir=clean, output_format=ToolOutputFormat.JSON) == 0
-    assert orjson.loads(capsys.readouterr().out.splitlines()[-1]) == {"findings": [], "files": 1}
+    assert pydantic_core.from_json(capsys.readouterr().out.splitlines()[-1]) == {"findings": [], "files": 1}
 
 
 @pytest.mark.os_agnostic
@@ -874,6 +874,6 @@ def test_the_stage_runs_the_helper_and_fails_on_a_finding(tmp_path: Path, source
     sink = CapturingSink()
 
     assert run_argv(tools.envcheck_argv(ctx), ctx, sink) == rc
-    payload = orjson.loads(sink.getvalue().splitlines()[-1])
+    payload = pydantic_core.from_json(sink.getvalue().splitlines()[-1])
     assert payload["files"] == 1
     assert len(payload["findings"]) == rc

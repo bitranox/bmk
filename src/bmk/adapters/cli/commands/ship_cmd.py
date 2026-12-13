@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import cast
 
 import lib_log_rich.runtime
-import orjson
+import pydantic_core
 import rich_click as click
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -117,8 +117,8 @@ def _list_runs() -> list[WorkflowRun]:
     if result.returncode != 0:
         return []
     try:
-        raw_runs = orjson.loads(result.stdout)
-    except orjson.JSONDecodeError:
+        raw_runs = pydantic_core.from_json(result.stdout.encode("utf-8"))
+    except ValueError:
         return []
     if not isinstance(raw_runs, list):
         return []

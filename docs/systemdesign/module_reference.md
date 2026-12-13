@@ -115,7 +115,7 @@ graph TD
 ## Dependencies
 
 uv (required - there is no pip fallback), git, and the GitHub CLI for release gating.
-Internally: rich-click and click, pydantic, orjson, rtoml and tomlkit, httpx2,
+Internally: rich-click and click, pydantic (and pydantic-core for JSON), rtoml and tomlkit, httpx2,
 python-dotenv, and the bitranox libraries lib_cli_exit_tools, lib_log_rich,
 lib_layered_config and btx_lib_mail. The gate tools it drives are listed in Context.
 

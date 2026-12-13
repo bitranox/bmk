@@ -32,7 +32,7 @@ import shutil
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Annotated
 
-import orjson
+import pydantic_core
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .result import BuildResult, measure
@@ -99,7 +99,9 @@ def cache_key(
         "entry_point": entry_point,
         "nuitka_args": list(nuitka_args),
     }
-    digest = hashlib.sha256(orjson.dumps(shaping, option=orjson.OPT_SORT_KEYS)).hexdigest()
+    # Keys sorted, compact separators: the key must stay byte-stable across releases, or every
+    # cached binary is rebuilt once.
+    digest = hashlib.sha256(pydantic_core.to_json(dict(sorted(shaping.items())))).hexdigest()
     return f"{tree[:_TREE_PREFIX]}-{digest[:16]}"
 
 

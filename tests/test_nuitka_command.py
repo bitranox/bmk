@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import orjson
+import pydantic_core
 import pytest
 
 from bmk.adapters.stagerunner.bounded import Bounded
@@ -129,7 +129,7 @@ def test_a_clean_tree_builds_into_dist_exe_and_prints_a_json_manifest(tmp_path: 
 
     code, printed = _run(project, BuildExeOptions(requested=("linux-x86_64-manylinux",)), builder)
 
-    manifest = orjson.loads(printed)
+    manifest = pydantic_core.from_json(printed)
     asset = project / "dist" / "exe" / "mytool-1.2.3-linux-x86_64-glibc2.28"
     assert code == 0
     assert (manifest["ok"], manifest["dirty"], manifest["version"], manifest["entry"]) == (
@@ -161,7 +161,7 @@ def test_an_uncommitted_change_marks_the_assets_dirty(tmp_path: Path) -> None:
 
     _, printed = _run(project, BuildExeOptions(requested=("linux-x86_64-manylinux",)), _FakeBuilder())
 
-    manifest = orjson.loads(printed)
+    manifest = pydantic_core.from_json(printed)
     assert manifest["dirty"] is True
     assert manifest["assets"][0]["file"].endswith("mytool-1.2.3+dirty-linux-x86_64-glibc2.28")
 
@@ -176,7 +176,7 @@ def test_a_failed_target_exits_1_and_is_listed_with_its_log_tail(tmp_path: Path)
         _FakeBuilder(failing=("linux-x86_64-manylinux",)),
     )
 
-    manifest = orjson.loads(printed)
+    manifest = pydantic_core.from_json(printed)
     assert code == 1
     assert (manifest["ok"], manifest["assets"]) == (False, [])
     assert manifest["failed"] == [
@@ -283,13 +283,13 @@ def test_building_the_same_commit_again_compiles_nothing(tmp_path: Path) -> None
     builder = _FakeBuilder()
     options = BuildExeOptions(requested=("linux-x86_64-manylinux",))
 
-    first = orjson.loads(_run(project, options, builder)[1])
+    first = pydantic_core.from_json(_run(project, options, builder)[1])
     (project / "dist").rename(tmp_path / "first-dist")
     code, printed = _run(project, options, builder)
 
     assert code == 0
     assert len(builder.source_dirs) == 1
-    assert orjson.loads(printed)["assets"] == first["assets"]
+    assert pydantic_core.from_json(printed)["assets"] == first["assets"]
     assert (project / "dist" / "exe" / "mytool-1.2.3-linux-x86_64-glibc2.28").read_bytes() == b"linux-x86_64-manylinux"
 
 
@@ -334,7 +334,7 @@ def test_each_executable_is_built_with_its_own_arguments_and_cached_apart(tmp_pa
     for run in range(2):
         out = io.StringIO()
         code = build_exe(project, BuildExeOptions(), sections=_NO_WINDOWS, out=out, machine=machine)
-        manifest = orjson.loads(out.getvalue())
+        manifest = pydantic_core.from_json(out.getvalue())
         console = (dist / "mytool-1.2.3-linux-x86_64-glibc2.28").read_bytes()
         window = (dist / "mytoolw-1.2.3-linux-x86_64-glibc2.28").read_bytes()
         (project / "dist").rename(tmp_path / f"dist{run}")
@@ -379,7 +379,7 @@ def test_the_entry_option_builds_one_listed_executable_with_its_own_arguments(tm
 
     code = build_exe(project, BuildExeOptions(entry="mytoolw"), sections=_NO_WINDOWS, out=out, machine=machine)
 
-    manifest = orjson.loads(out.getvalue())
+    manifest = pydantic_core.from_json(out.getvalue())
     assert code == 0
     assert (manifest["entry"], manifest["entries"]) == ("mytoolw", ["mytoolw"])
     assert [(a["entry"], Path(a["file"]).name) for a in manifest["assets"]] == [
@@ -411,7 +411,7 @@ def test_a_failure_names_its_executable_when_the_run_builds_several(tmp_path: Pa
         f"FAILED  {'mytoolw linux-x86_64-debian':<32} compiler exploded",
         "        | cc: error",
     ]
-    assert [(f["entry"], f["target"]) for f in orjson.loads(manifest)["failed"]] == [
+    assert [(f["entry"], f["target"]) for f in pydantic_core.from_json(manifest)["failed"]] == [
         ("mytool", "linux-x86_64-debian"),
         ("mytoolw", "linux-x86_64-debian"),
     ]

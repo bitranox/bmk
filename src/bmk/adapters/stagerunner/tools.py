@@ -121,7 +121,7 @@ def pyright_argv(ctx: StageContext) -> list[str]:
     bmk's environment rather than the one the project declares. That is exactly the defect
     ``_test_python_flags`` guards the pytest stage against.
 
-    It hides well: bmk's env carries bmk's own dependencies (pydantic, rich-click, orjson,
+    It hides well: bmk's env carries bmk's own dependencies (pydantic, rich-click, httpx2,
     ...), which overlap what many projects import, so most repos pass by luck. Only a
     project depending on something bmk lacks sees the phantom missing import.
 

@@ -6,6 +6,18 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Changed
+
+- bmk reads and writes JSON with pydantic-core instead of orjson: PyPI responses, `gh` and
+  `uv pip list` output, `--set` values, the envcheck report, the `build-exe` manifest and its cache
+  key. Its tool env no longer carries orjson. The output bytes are unchanged, so existing
+  `build-exe` cache entries keep their keys.
+- Runtime floors raised: `lib_log_rich>=8.3.1` and `lib_layered_config>=9.1.1`, the releases
+  without orjson (9.1.1 also keeps an environment value holding a byte that is not valid UTF-8
+  as text).
+- The shipped tool-env cooldown no longer exempts orjson, and the orjson advisories
+  PYSEC-2026-4403 to 4406 are no longer ignored, since nothing installs orjson.
+
 ## [3.40.0] - 2026-12-10
 
 ### Added

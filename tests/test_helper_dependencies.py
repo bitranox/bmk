@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
 import httpx2
-import orjson
+import pydantic_core
 import pytest
 from packaging.specifiers import SpecifierSet
 from pypi_stub import serve_pypi
@@ -239,7 +239,7 @@ def test_fetch_pypi_data_returns_none_past_the_byte_cap(monkeypatch: pytest.Monk
 def test_fetch_pypi_data_returns_parsed_json_on_success(monkeypatch: pytest.MonkeyPatch) -> None:
     """Returns the validated document on a successful response."""
     payload = {"info": {"version": "3.0.0"}}
-    _serve(monkeypatch, content=orjson.dumps(payload))
+    _serve(monkeypatch, content=pydantic_core.to_json(payload))
 
     result = fetch_pypi_data("some-pkg")
 
@@ -252,7 +252,7 @@ def test_fetch_pypi_data_returns_parsed_json_on_success(monkeypatch: pytest.Monk
 @pytest.mark.os_agnostic
 def test_one_block_reads_every_document_over_one_client(monkeypatch: pytest.MonkeyPatch) -> None:
     """Inside ``one_fetch_per_package`` all downloads share one connection pool, and a package is read once."""
-    asked = _serve(monkeypatch, content=orjson.dumps({"info": {"version": "1.0"}}))
+    asked = _serve(monkeypatch, content=pydantic_core.to_json({"info": {"version": "1.0"}}))
     built: list[httpx2.Client] = []
     stub_client = httpx2.Client
 

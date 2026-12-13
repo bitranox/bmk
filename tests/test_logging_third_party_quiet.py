@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 
 import httpx2
 import lib_log_rich.runtime
-import orjson
+import pydantic_core
 import pytest
 import rtoml
 from lib_layered_config import Config
@@ -80,7 +80,7 @@ def _project_with_one_current_dependency(tmp_path: Path) -> Path:
 def _serve_widget_current(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """PyPI answers that widget 1.0 is the latest release; returns the URLs asked for."""
     asked: list[str] = []
-    document = orjson.dumps({"info": {"version": "1.0"}, "releases": {"1.0": [{"yanked": False}]}})
+    document = pydantic_core.to_json({"info": {"version": "1.0"}, "releases": {"1.0": [{"yanked": False}]}})
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         asked.append(str(request.url))

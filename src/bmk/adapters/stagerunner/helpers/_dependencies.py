@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import httpx2
-import orjson
+import pydantic_core
 from packaging.markers import InvalidMarker, Marker
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
@@ -349,8 +349,8 @@ def _stream_pypi_document(client: httpx2.Client, normalized: str) -> PypiDocumen
                 if total > MAX_PYPI_BYTES:
                     return None
                 chunks.append(chunk)
-        return PypiDocument.model_validate(orjson.loads(b"".join(chunks)))
-    except (httpx2.HTTPStatusError, httpx2.RequestError, orjson.JSONDecodeError, ValidationError):
+        return PypiDocument.model_validate(pydantic_core.from_json(b"".join(chunks)))
+    except (httpx2.HTTPStatusError, httpx2.RequestError, ValueError, ValidationError):
         # RequestError, not just ConnectError and timeouts: a connection reset mid-body (ReadError,
         # RemoteProtocolError) or a corrupt compressed body (DecodingError) is the same unavailable
         # index and must not crash the check.
@@ -1679,8 +1679,8 @@ def read_installed_versions(python: str) -> dict[str, str]:
     if result.returncode != 0:
         return {}
     try:
-        parsed: object = orjson.loads(result.stdout)
-    except orjson.JSONDecodeError:
+        parsed: object = pydantic_core.from_json(result.stdout.encode("utf-8"))
+    except ValueError:
         return {}
     if not isinstance(parsed, list):
         return {}
