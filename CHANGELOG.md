@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [3.40.1] - 2026-12-13
+
 ### Changed
 
 - bmk reads and writes JSON with pydantic-core instead of orjson: PyPI responses, `gh` and
