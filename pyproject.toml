@@ -60,7 +60,7 @@ dependencies = [
                                    # workflow starts on the tag (ship_cmd.workflow_runs_on_release).
                                    # Already arrives via bandit; declared because bmk imports it.
                                    # 6.0.4 is the first release with cp315 Windows wheels
-    "types-pyyaml>=6.0.12.20261122",  # stubs for the import above: pyright strict checks bmk's
+    "types-pyyaml>=6.0.12.20261206",  # stubs for the import above: pyright strict checks bmk's
                                    # own code in this same env, and bmk has no dev extra
 
     # --- invoked as tools, never imported ---------------------------------------------

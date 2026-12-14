@@ -14,10 +14,11 @@
     The request's `mode` picks the job. `test`: the project is read straight from the
     mapped share and nothing is written into it:
     the venv lives under %LOCALAPPDATA%\bmk\venvs (kept between runs; a run of the same
-    checkout started while another is active takes its own <name>.N slot), everything a run
-    writes (bytecode, coverage data, hypothesis database) goes to a per-run directory
-    under %LOCALAPPDATA%\bmk\runs, which is deleted at the end; run directories older
-    than 24 hours are swept at the start. `build`: the staged source bmk wrote below the
+    checkout started while another is active takes its own <name>.N slot); the bytecode
+    cache and hypothesis's storage directory sit beside the venv and are kept with it;
+    everything else a run writes (coverage data) goes to a per-run directory under
+    %LOCALAPPDATA%\bmk\runs, which is deleted at the end; run directories older than
+    24 hours are swept at the start. `build`: the staged source bmk wrote below the
     project's git directory is copied into the run directory, compiled there with Nuitka and
     MSVC, the executable is run once with --version and copied to the request's output
     directory on the share; a result of stage `copy` with rc 0 is success.
@@ -144,12 +145,17 @@ function Initialize-RunEnvironment {
     # child. Measured on the Windows host: 3.2 s per start against 1.6 s with .pyc, and under load
     # one project's children ran past their own timeouts. Python checks each .pyc against its
     # source's mtime and size, so a cache kept between runs never serves stale code.
-    param([string]$RunDir, [string]$PycDir)
+    # hypothesis keeps its unicode tables and constants cache in its storage directory and builds
+    # them on the first draw of a process that finds none: about 1 s cold against 0.05 s warm,
+    # measured. In a fresh directory per run that one draw lands in whichever test draws first in
+    # each pytest worker and trips its too_slow health check, a different test each run; a
+    # directory kept between runs pays the build once.
+    param([string]$RunDir, [string]$PycDir, [string]$HypothesisDir)
     $env:PYTHONPYCACHEPREFIX = $PycDir
     $env:PYTHONIOENCODING = 'utf-8'
     $env:PYTHONUTF8 = '1'
     $env:COVERAGE_FILE = Join-Path $RunDir '.coverage'
-    $env:HYPOTHESIS_STORAGE_DIRECTORY = Join-Path $RunDir 'hypothesis'
+    $env:HYPOTHESIS_STORAGE_DIRECTORY = $HypothesisDir
     $env:UV_NO_PROGRESS = '1'
     # git refuses a repository on a share owned by another user ("dubious ownership"); trust
     # it for this run's processes only, never in a global git config.
@@ -176,18 +182,19 @@ function Invoke-VenvGate {
     # Everything that reads or writes the run's venv; the caller holds its slot throughout.
     # PowerShell variable names ignore case: $projectDir and $venv below ARE these parameters.
     param($Request, [string]$RunDir, [string]$ProjectDir, [string]$Venv)
-    # The bytecode cache sits beside the venv, so it belongs to the slot this run holds and stays
-    # warm for the next run of the checkout; FRESH removes it with the venv.
+    # The bytecode cache and hypothesis's storage sit beside the venv, so they belong to the slot
+    # this run holds and stay warm for the next run of the checkout; FRESH removes them with the venv.
     $pycDir = $venv + '.pyc'
+    $hypothesisDir = $venv + '.hypothesis'
     if ($Request.fresh) {
-        foreach ($stale in @($venv, $pycDir)) {
+        foreach ($stale in @($venv, $pycDir, $hypothesisDir)) {
             if (Test-Path -LiteralPath $stale) {
                 [Console]::Out.WriteLine("bmk-windows: FRESH - removing $stale")
                 Remove-Item -LiteralPath $stale -Recurse -Force
             }
         }
     }
-    Initialize-RunEnvironment -RunDir $RunDir -PycDir $pycDir
+    Initialize-RunEnvironment -RunDir $RunDir -PycDir $pycDir -HypothesisDir $hypothesisDir
     Set-Location -LiteralPath $projectDir
 
     # UV_PROJECT_ENVIRONMENT is for the sync alone: left set for pytest, every uv call a test
@@ -222,7 +229,7 @@ function Invoke-Build {
     if (-not (Test-Path -LiteralPath (Join-Path $source 'pyproject.toml'))) {
         return @{ stage = 'setup'; rc = 1; detail = "no pyproject.toml at $source on the mapped share" }
     }
-    Initialize-RunEnvironment -RunDir $RunDir -PycDir (Join-Path $RunDir 'pyc')
+    Initialize-RunEnvironment -RunDir $RunDir -PycDir (Join-Path $RunDir 'pyc') -HypothesisDir (Join-Path $RunDir 'hypothesis')
     $src = Join-Path $RunDir 'src'
     Copy-Item -LiteralPath $source -Destination $src -Recurse -Force
     Set-Location -LiteralPath $src

@@ -6,6 +6,13 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Fixed
+
+- The Windows test stage keeps hypothesis's storage directory between runs, in `<venv>.hypothesis`
+  beside the venv (`FRESH=1` removes it). A fresh directory per run made every pytest worker build
+  hypothesis's unicode tables on its first draw (about 1 s), which tripped the `too_slow` health
+  check in whichever property test drew first, a different test each run.
+
 ## [3.40.1] - 2026-12-13
 
 ### Changed
