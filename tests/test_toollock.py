@@ -333,14 +333,23 @@ def test_a_waiting_guard_says_so_rather_than_stalling_silently(tmp_path: Path, h
 
 @pytest.mark.os_agnostic
 def test_an_uncontended_guard_does_not_measurably_slow_make(tmp_path: Path) -> None:
-    """This runs before EVERY target, so the uncontended path has to stay cheap."""
-    lock = tmp_path / "t.lock"
+    """This runs before EVERY target, so the uncontended path has to stay cheap.
+
+    The wait is timed in-process on ``acquire`` alone. Timing the guard as a subprocess
+    also counts two interpreter start-ups, which a loaded Windows gate host stretched past
+    10 s while the lock was taken at the first attempt.
+    """
     start = time.monotonic()
-    result = _guard(lock, "--exclusive", "--timeout", "10", "--on-timeout", "skip")
+    held = bmk_toollock.acquire(tmp_path / "direct.lock", exclusive=True, timeout=10)
     elapsed = time.monotonic() - start
 
-    assert result.returncode == 0
+    assert held, "nobody holds this lock, so it must be taken"
     assert elapsed < 5.0, f"uncontended acquisition took {elapsed:.2f}s"
+
+    result = _guard(tmp_path / "guard.lock", "--exclusive", "--timeout", "10", "--on-timeout", "skip")
+
+    assert result.returncode == 0
+    assert "gave up" not in result.stderr, f"the guard waited for a lock nobody holds: {result.stderr!r}"
 
 
 # --- Detecting a replacement the lock could not prevent ---------------------------------
