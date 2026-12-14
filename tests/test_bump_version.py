@@ -394,8 +394,6 @@ def test_main_relocks_a_committed_uv_lock(bump_module: Any, tmp_path: Path, monk
 # a lock the next gate rewrote, so every release needed a relock commit and a second gate. The
 # trigger these wheels build is uv's designed lock preference, the same on every uv version: a
 # plain `uv lock` keeps a locked version a newer release has passed, and `--upgrade` moves it.
-# (uv 0.13.0 to 0.13.10 also dropped a dead `python_version < '0'` edge on a plain relock that the
-# upgrade wrote back; uv 0.13.15 writes that edge in neither, so it no longer serves as a fixture.)
 
 
 def _wheel(dist: Path, name: str, version: str, requires: list[str], requires_python: str = "") -> None:
