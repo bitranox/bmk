@@ -73,7 +73,7 @@ wheels = [
 
 [[package]]
 name = "bmk"
-version = "3.40.1"
+version = "3.40.2"
 source = { editable = "." }
 dependencies = [
     { name = "bandit" },

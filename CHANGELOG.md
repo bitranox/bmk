@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [3.40.2] - 2026-12-14
+
 ### Fixed
 
 - The Windows test stage keeps hypothesis's storage directory between runs, in `<venv>.hypothesis`
