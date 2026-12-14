@@ -390,13 +390,12 @@ def test_main_relocks_a_committed_uv_lock(bump_module: Any, tmp_path: Path, monk
     assert subprocess.run(["uv", "lock", "--check", "-q"], cwd=tmp_path, check=False).returncode == 0
 
 
-# uv writes a dependency edge whose marker can never hold (`python_version < '0'`) when it resolves
-# from scratch (no lock, or `uv lock --upgrade`, which update_deps runs on every `make test`), and
-# leaves it out when a plain `uv lock` re-resolves guided by the existing lock after the project's
-# version changed (measured with uv 0.13.0 and 0.13.10). A bump that relocked the plain way dropped
-# that line and the next gate wrote it back, so every release needed a relock commit and a second
-# gate. These wheels reproduce the shape offline: alpha needs beta only below 3.10.2, gamma needs
-# beta>=2 from 3.11, so the lock forks at 3.11 and alpha's edge in the 3.11 fork is dead.
+# update_deps runs `uv lock --upgrade` on every `make test`. A bump that relocked any other way left
+# a lock the next gate rewrote, so every release needed a relock commit and a second gate. The
+# trigger these wheels build is uv's designed lock preference, the same on every uv version: a
+# plain `uv lock` keeps a locked version a newer release has passed, and `--upgrade` moves it.
+# (uv 0.13.0 to 0.13.10 also dropped a dead `python_version < '0'` edge on a plain relock that the
+# upgrade wrote back; uv 0.13.15 writes that edge in neither, so it no longer serves as a fixture.)
 
 
 def _wheel(dist: Path, name: str, version: str, requires: list[str], requires_python: str = "") -> None:
@@ -417,24 +416,29 @@ def _wheel(dist: Path, name: str, version: str, requires: list[str], requires_py
         archive.writestr(f"{tag}.dist-info/RECORD", record)
 
 
-def _forked_project(tmp_path: Path) -> Path:
-    """A project locked offline against local wheels whose fresh lock holds a dead edge."""
+def _stale_pin_project(tmp_path: Path) -> Path:
+    """A project locked offline at beta 1.0, after which beta 2.0 is published to its index."""
     dist = tmp_path / "dist"
     dist.mkdir()
-    _wheel(dist, "alpha", "1.0", ["beta; python_full_version < '3.10.2'"])
-    _wheel(dist, "gamma", "1.0", ["beta>=2; python_version >= '3.11'"])
     _wheel(dist, "beta", "1.0", [])
-    _wheel(dist, "beta", "2.0", [], requires_python=">=3.11")
     project = tmp_path / "project"
     project.mkdir()
     (project / "pyproject.toml").write_text(
         '[project]\nname = "x"\nversion = "1.2.3"\nrequires-python = ">=3.10"\n'
-        'dependencies = ["alpha", "gamma"]\n\n'
+        'dependencies = ["beta"]\n\n'
         f'[tool.uv]\nfind-links = ["{dist.as_posix()}"]\nno-index = true\n',
         encoding="utf-8",
     )
     subprocess.run(["uv", "lock", "-q"], cwd=project, check=True)
+    _wheel(dist, "beta", "2.0", [])
     return project
+
+
+def _locked_beta(lock: Path) -> str:
+    """Return the version uv.lock records for beta."""
+    found = re.search(r'name = "beta"\nversion = "([^"]+)"', lock.read_text(encoding="utf-8"))
+    assert found is not None, "uv.lock records no beta package"
+    return found.group(1)
 
 
 @pytest.mark.os_agnostic
@@ -444,9 +448,10 @@ def test_the_bump_relock_is_the_lock_the_next_gate_writes(
     """After a bump, the gate's own lock (update_deps) must find nothing to change in uv.lock."""
     if shutil.which("uv") is None:
         pytest.skip("uv is not installed")
-    project = _forked_project(tmp_path)
+    project = _stale_pin_project(tmp_path)
     lock = project / "uv.lock"
-    assert "python_version < '0'" in lock.read_text(encoding="utf-8"), "the fixture no longer forks"
+    subprocess.run(["uv", "lock", "-q"], cwd=project, check=True)
+    assert _locked_beta(lock) == "1.0", "a plain relock no longer keeps the pin: the fixture is dead"
     monkeypatch.setattr(sys, "argv", ["_bump_version.py", "patch", "--project-dir", str(project)])
 
     assert bump_module.main() == 0
@@ -454,6 +459,7 @@ def test_the_bump_relock_is_the_lock_the_next_gate_writes(
     assert lock_project(project, quiet=True, upgrade=True)
 
     assert b'version = "1.2.4"' in bumped
+    assert _locked_beta(lock) == "2.0"
     assert lock.read_bytes() == bumped
 
 
