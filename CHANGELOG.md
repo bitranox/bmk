@@ -6,6 +6,10 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Changed
+
+- runtime dependency floors raised: lib_layered_config >=9.1.1 -> >=9.2.0
+
 ### Docs
 
 - devops-bmk skill (plugin 3.40.3): in a release cascade whose dependent push failed on PyPI index
