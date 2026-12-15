@@ -6,6 +6,12 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Docs
+
+- devops-bmk skill (plugin 3.40.3): in a release cascade whose dependent push failed on PyPI index
+  lag, `references/release-and-push.md` now says to release the dependent once the local release
+  gate is green on that commit, and not to start or wait for a GitHub CI run for it.
+
 ## [3.40.2] - 2026-12-14
 
 ### Fixed
