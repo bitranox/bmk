@@ -6,6 +6,11 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Docs
+
+- The `devops-bmk` skill: corrections and additions from field reports, matching its twin in the
+  bitranox-skills marketplace (12.12.0). Plugin 3.40.4.
+
 ### Changed
 
 - runtime dependency floors raised: lib_layered_config >=9.1.1 -> >=9.2.0
