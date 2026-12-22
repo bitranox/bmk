@@ -14,6 +14,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 ### Changed
 
 - runtime dependency floors raised: lib_layered_config >=9.1.1 -> >=9.2.0
+- PyYAML 6.0.5 is excluded: it keeps only the last `<<` merge key of a mapping and drops the
+  settings of the others without an error (yaml/pyyaml issue 1049)
 
 ### Docs
 

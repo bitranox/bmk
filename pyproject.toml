@@ -58,10 +58,12 @@ dependencies = [
                                    # checks a release against. Already arrives transitively via
                                    # build/hatchling/pip-audit/pytest; declared because bmk imports
                                    # it, not because it was missing
-    "pyyaml>=6.0.4",               # `ship` reads .github/workflows/*.yml to learn whether the release
+    "pyyaml>=6.0.4,!=6.0.5",       # `ship` reads .github/workflows/*.yml to learn whether the release
                                    # workflow starts on the tag (ship_cmd.workflow_runs_on_release).
                                    # Already arrives via bandit; declared because bmk imports it.
-                                   # 6.0.4 is the first release with cp315 Windows wheels
+                                   # 6.0.4 is the first release with cp315 Windows wheels.
+                                   # 6.0.5 keeps only the last `<<` merge key of a mapping and
+                                   # loses the rest with no error (yaml/pyyaml issue 1049)
     "types-pyyaml>=6.0.12.20261206",  # stubs for the import above: pyright strict checks bmk's
                                    # own code in this same env, and bmk has no dev extra
 

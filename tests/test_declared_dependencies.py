@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 import rtoml
+from packaging.requirements import Requirement
 
 _ROOT = Path(__file__).parent.parent
 _PACKAGE = "bmk"
@@ -89,3 +90,17 @@ def test_every_runtime_import_is_a_declared_dependency() -> None:
     }
 
     assert undeclared == {}, f"imported at run time but not in [project].dependencies: {undeclared}"
+
+
+@pytest.mark.os_agnostic
+def test_the_pyyaml_requirement_refuses_the_release_that_drops_merge_keys() -> None:
+    """PyYAML 6.0.5 keeps only the last ``<<`` of a mapping (yaml/pyyaml issue 1049).
+
+    The next release must stay allowed: a requirement that refuses everything would pass the first check too.
+    """
+    requirements: list[str] = rtoml.load(_ROOT / "pyproject.toml")["project"]["dependencies"]
+    pyyaml = [parsed for parsed in map(Requirement, requirements) if _normalise(parsed.name) == "pyyaml"]
+
+    assert len(pyyaml) == 1
+    assert not pyyaml[0].specifier.contains("6.0.5")
+    assert pyyaml[0].specifier.contains("6.0.6")
