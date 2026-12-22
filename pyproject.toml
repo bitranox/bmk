@@ -47,9 +47,11 @@ dependencies = [
                                    # tests/conftest.py because network filesystems do not give
                                    # SQLite the locking semantics it needs - so a lock file that
                                    # can land on such a mount must not be built on it
-    "filelock>=4.1.0; python_version < \"3.11\"",  # 4.2.1+ fixes GHSA-2g95-wg33-c5x2 but needs 3.11;
-                                   # 3.10 keeps 4.1.x. bmk uses only FileLock, not the affected
-                                   # SoftFileLock / MarkerSoftFileLock / SoftFileLease.
+    "filelock>=4.1.0; python_version < \"3.11\"",  # every fixed release needs 3.11, so 3.10 keeps 4.1.x.
+                                   # Some of its advisories reach plain FileLock too, but only when
+                                   # another local account can access the lock file. bmk keeps its
+                                   # locks per user in ~/.cache/bmk/venv-locks (venv.py _lock_dir),
+                                   # so keep them out of a shared directory such as /tmp.
     "packaging>=26.4",             # PEP 440 parsing/ordering of the PROJECT's own version in
                                    # domain/version.py (release gate, bump, plugin sync), and the
                                    # Requires-Python specifiers and markers the dependency update
