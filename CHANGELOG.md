@@ -8,6 +8,9 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ### Docs
 
+- The `devops-bmk` skill (plugin 3.40.6): `build-exe` without a table exits 78, the launcher name
+  that breaks a standalone Nuitka build, a stopped gate and its Windows stage, releasing once
+  without the project's own `rel` stages, and an advisory with no fixed release.
 - The `devops-bmk` skill: corrections and additions from field reports, matching its twin in the
   bitranox-skills marketplace (12.12.0). Plugin 3.40.4.
 
