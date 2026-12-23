@@ -16,7 +16,10 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ### Changed
 
-- runtime dependency floors raised: lib_layered_config >=9.1.1 -> >=9.2.0
+- runtime dependency floors raised: lib_layered_config >=9.1.1 -> >=9.2.1, filelock (Python 3.11
+  and newer) >=4.3.3 -> >=4.6.1, types-pyyaml >=6.0.12.20261206 -> >=6.0.12.20261215, ruff >=0.17.6
+  -> >=0.17.7, shfmt-py >=4.2.0 -> >=4.3.0, pytest-xdist >=3.8.0 -> >=3.9.0, urllib3 >=2.8.0 ->
+  >=2.8.1
 - PyYAML 6.0.5 is excluded: it keeps only the last `<<` merge key of a mapping and drops the
   settings of the others without an error (yaml/pyyaml issue 1049)
 
