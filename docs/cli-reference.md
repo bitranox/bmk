@@ -382,7 +382,34 @@ bmk b m              # shortest form
 
 ### release
 
-Create a versioned release with git tag and GitHub release.
+Create a versioned release with git tag and release entry.
+
+The branch and the tag are pushed with git, so any remote works. The release entry is made on the
+server that the remote's push URL names:
+
+| Remote                               | Release entry                                                                 |
+|--------------------------------------|-------------------------------------------------------------------------------|
+| github.com, or an ssh alias of it    | through the `gh` CLI; without `gh` none is made                               |
+| a host with a `[gitea.<host>]` table | through that Gitea's API                                                      |
+| anything else                        | none; one line names the setting that would enable it, and the exit code is 0 |
+
+`<host>` is the host name in the remote's URL, or the ssh alias when the URL uses one. The table
+belongs in the user or host configuration; a value from a `.env` file is refused, since the table
+decides where a token is sent (see [CONFIG.md](../CONFIG.md#env-file-support)):
+
+```toml
+[gitea."git.example.com"]                     # ssh://git@git.example.com:2222/acme/tool.git
+api_url = "https://git.example.com/api/v1"
+token_file = "~/.credentials/gitea-token"     # one line; the token may write to the repository
+
+[gitea.forge]                                 # forge:acme/tool.git
+api_url = "https://git.example.com/api/v1"
+token_file = "~/.credentials/gitea-token"
+```
+
+A redirect from the server is reported, not followed: a renamed repository answers one, and the
+remote's URL is then out of date. When the server refuses the entry, `release` exits 1 with the tag
+already pushed; running `make release` again makes it.
 
 `release` refuses, before it pushes or tags anything, a commit whose content has no recorded
 `test-all` pass: `make test` checks only the newest declared Python, so `test-all` (every declared
@@ -392,14 +419,16 @@ committed tree keeps the same tree, so it keeps the pass. Run `make test-all` on
 `make release`, or use `make ship`, which runs it when needed.
 
 A project with a `[tool.bmk.nuitka]` table also gets its executables attached. The release's first
-stage, `build_exe`, requires `gh` on PATH, a clean work tree (untracked files count: the build
-copies them) and the `test-all` pass, then builds every executable of the table for every target as
+stage, `build_exe`, requires a server that can hold the release entry (`gh` on PATH for GitHub, a
+usable `[gitea.<host>]` table and token file for a Gitea), a clean work tree (untracked files count:
+the build copies them) and the `test-all` pass, then builds every executable of the table for every target as
 [build-exe](#build-exe) does, from the cache when the same commit was built before. A target that
 fails stops the release before anything is pushed or tagged. The executables, a `SHA256SUMS` file
 and a manifest bound to the commit's tree and version wait in `<git common dir>/bmk/nuitka/release`;
-after creating the GitHub release, `release` checks each file against the manifest, adds one line
+after making the release entry, `release` checks each file against the manifest, adds one line
 per executable to the release notes (for Linux, the glibc it needs and the image it was built on)
-and uploads them with `gh release upload --clobber`. When an upload fails, `release` exits 1 with
+and uploads them, replacing attached files of the same name (on a Gitea the old file is deleted only
+after the new one is stored). When an upload fails, `release` exits 1 with
 the tag already pushed; running `make release` again uploads them. A project without the table
 passes the stage untouched.
 
@@ -700,7 +729,9 @@ bmk ship --ci-workflow CI --release-workflow Release
 | `--release-workflow` | Workflow to wait for after the tag, when it starts on the release tag |
 
 The waits need the GitHub CLI (`gh`). Without it `ship` still pushes and releases and says the
-release workflow was not watched; `--ci` without `gh` is refused before anything is pushed.
+release workflow was not watched; `--ci` without `gh` is refused before anything is pushed. For a
+remote that is not on GitHub `ship` watches no workflow and says so, and refuses `--ci` before
+anything is pushed.
 
 `ship` takes a commit message like `push` does. Give it via `MSG="..."` from make, not
 `ARGS=`, since `ship` also takes the options above.

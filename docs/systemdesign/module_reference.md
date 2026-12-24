@@ -48,20 +48,21 @@ contracts fail the build, so this is a fact rather than an aspiration.
 
 **Main components:**
 
-| Component             | Responsibility (one line)                                                                |
-|-----------------------|------------------------------------------------------------------------------------------|
-| domain                | The vocabulary: what a stage and a pipeline are, the enums, the errors. No I/O.          |
-| application           | The port protocols an adapter must satisfy.                                              |
-| stagerunner           | Resolves a command into ordered stages and runs them; owns the environment they run in.  |
-| stagerunner/registry  | Which stages make up which pipeline, and at what order.                                  |
-| stagerunner/overrides | Lets a project add, remove or replace stages from TOML.                                  |
-| stagerunner/venv      | Provisions and syncs the project's own venv, and keeps it out of git and the type-check. |
-| stagerunner/tools     | Turns a stage into an argv list for an external tool.                                    |
-| cli                   | The rich-click surface; one command per pipeline.                                        |
-| config                | Layered configuration, deployment and display.                                           |
-| memory                | In-memory adapters, shipped in src so consumers can test against them (see ADR 0001).    |
-| composition           | Wires the adapters to the ports.                                                         |
-| makefile              | The template bmk installs into a project, and re-installs when it updates.               |
+| Component                | Responsibility (one line)                                                                |
+|--------------------------|------------------------------------------------------------------------------------------|
+| domain                   | The vocabulary: what a stage and a pipeline are, the enums, the errors. No I/O.          |
+| application              | The port protocols an adapter must satisfy.                                              |
+| stagerunner              | Resolves a command into ordered stages and runs them; owns the environment they run in.  |
+| stagerunner/registry     | Which stages make up which pipeline, and at what order.                                  |
+| stagerunner/overrides    | Lets a project add, remove or replace stages from TOML.                                  |
+| stagerunner/venv         | Provisions and syncs the project's own venv, and keeps it out of git and the type-check. |
+| stagerunner/tools        | Turns a stage into an argv list for an external tool.                                    |
+| stagerunner/release_host | Makes release entries: one port, with GitHub (`gh`) and Gitea (REST API) behind it.      |
+| cli                      | The rich-click surface; one command per pipeline.                                        |
+| config                   | Layered configuration, deployment and display.                                           |
+| memory                   | In-memory adapters, shipped in src so consumers can test against them (see ADR 0001).    |
+| composition              | Wires the adapters to the ports.                                                         |
+| makefile                 | The template bmk installs into a project, and re-installs when it updates.               |
 
 **How a command runs:**
 
@@ -114,7 +115,8 @@ graph TD
 
 ## Dependencies
 
-uv (required - there is no pip fallback), git, and the GitHub CLI for release gating.
+uv (required - there is no pip fallback), git, and the GitHub CLI for release entries and workflow
+waits on GitHub.
 Internally: rich-click and click, pydantic (and pydantic-core for JSON), rtoml and tomlkit, httpx2,
 python-dotenv, and the bitranox libraries lib_cli_exit_tools, lib_log_rich,
 lib_layered_config and btx_lib_mail. The gate tools it drives are listed in Context.

@@ -301,7 +301,7 @@ workers = 1
 
 ## Executables (`[tool.bmk.nuitka]`)
 
-A project that wants standalone executables on its GitHub releases lists their targets here.
+A project that wants standalone executables on its releases lists their targets here.
 `make release` then builds every one and attaches it (see
 [cli-reference.md, release](cli-reference.md#release)); `bmk build-exe` builds them, or any
 other target, without a release.

@@ -506,6 +506,19 @@ bmk --env-file ./environments/staging.env send-notification ...
 
 The file must exist and be readable; Click validates this before the command runs.
 
+One section is never taken from a `.env` file, an explicit `--env-file` included: `[gitea.<host>]`
+names the server a release token is sent to, and a `.env` can come with a project. A value from there
+makes that host's table unusable, and `make release` says so. Set it in the user or host file (or,
+for a host name without dots, with `--set` or an environment variable):
+
+```toml
+[gitea."git.example.com"]
+api_url = "https://git.example.com/api/v1"
+token_file = "~/.credentials/gitea-token"
+```
+
+See [cli-reference.md, release](docs/cli-reference.md#release) for what it does.
+
 ---
 
 ## Default Configuration

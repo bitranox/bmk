@@ -124,7 +124,7 @@ cooldown = "7 days"
 # executables compiled with Nuitka: Linux targets in a docker container (manylinux for the
 # oldest glibc, the newest Debian stable for its glibc), Windows on the host of [windows]
 # above with MSVC. `make release` builds every listed target before it pushes anything and
-# uploads them to the GitHub release; `bmk build-exe --target <name>` builds one on request.
+# attaches them to the release entry; `bmk build-exe --target <name>` builds one on request.
 # Every key below has the default shown; set one only to change it. An unknown key is refused.
 #
 # [nuitka]
@@ -134,6 +134,29 @@ cooldown = "7 days"
 # manylinux_image = "quay.io/pypa/manylinux_2_28_x86_64"   # behind the `manylinux` base
 # debian_newest = "trixie"                 # the Debian codename behind the `debian` base
 # timeout_seconds = 3600                   # one target's build plus smoke test
+
+# ==============================================================================
+# [gitea.<host>] - release entries on a Gitea server (`make release`)
+# ==============================================================================
+#
+# `make release` pushes the branch and the tag with git, to any remote. The release entry
+# (notes, attached executables) needs the server's own interface: a remote on github.com
+# goes through the gh CLI and needs nothing here; any other remote needs one table named
+# after the host in its URL, or after the ssh alias when the URL uses one:
+#   ssh://git@git.example.com:2222/acme/tool.git  -> [gitea."git.example.com"]
+#   forge:acme/tool.git                           -> [gitea.forge]
+# A port in the URL is not part of the name, and case is ignored.
+#
+# Without a table the tag is still pushed and one line says that no entry was made; a
+# project that attaches executables is refused before anything is pushed.
+#
+# The table says where a token is sent, so put it in your user or host config. A value from
+# a .env file (a project can bring one, --env-file included) is refused, and an unknown key too.
+#
+# [gitea."git.example.com"]
+# api_url = "https://git.example.com/api/v1"  # the API's address; redirects are not followed
+# token_file = "~/.credentials/gitea-token"   # an access token that may write to the repository,
+#                                          # one line. Only the PATH lives here
 
 # ==============================================================================
 # What bmk reads from YOUR pyproject.toml

@@ -296,7 +296,7 @@ To publish a release:
 1. `make bump-patch` (or `bump-minor` / `bump-major`) to update `pyproject.toml` and `CHANGELOG.md`,
    then commit and push. A non-final version is finalized rather than stepped past (`1.2.3rc1`
    patch-bumps to `1.2.3`); see `docs/pyproject-reference.md` for the full table.
-2. `make release` to tag `v` + the project version, push, and create the GitHub release; the tag
+2. `make release` to tag `v` + the project version, push, and make the release entry; the tag
    starts `default_release_public.yml`.
 3. Or `make ship` to push (behind the local gate), release, and wait for the tag-triggered release
    workflow. `make ship ARGS=--ci` also dispatches the CI workflow and waits for it before the tag.

@@ -200,7 +200,8 @@ include-package-data = true # optional (default): ship the entry package's data 
   A project with no table and no `TARGET` also exits 78 (`no targets`), so never call `build-exe`
   from another pipeline of a project that may lack the table.
   Through `make` every failure reads 2, so run `bmk build-exe` when the code matters.
-- `make release` on such a project also needs `gh`, a clean tree (untracked files count) and the
+- `make release` on such a project also needs a server for the release entry (`gh` for
+  GitHub, a `[gitea.<host>]` table for a Gitea; `release-and-push.md`), a clean tree (untracked files count) and the
   `test-all` pass; one failed target stops it before anything is pushed. When the upload fails after
   the tag is pushed, release exits 1: run `make release` again, it takes the executables from the
   cache and uploads them.

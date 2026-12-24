@@ -6,6 +6,22 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Added
+
+- `make release` makes the release entry, and attaches the `[tool.bmk.nuitka]` executables, on a
+  self-hosted Gitea. bmk's `[gitea.<host>]` table maps the host (or ssh alias) of the release remote
+  to the API's address and a token file. It is read from the machine's configuration, never from a
+  `.env` file. A remote on GitHub goes through `gh` as before.
+
+### Changed
+
+- `make release` to a remote that is neither on github.com nor in `[gitea]` no longer calls `gh`: it
+  pushes the branch and the tag and says that no release entry was made and which setting enables
+  it. A project with executables is refused before anything is pushed. This includes a GitHub
+  Enterprise host.
+- `make ship` to a remote that is not on GitHub asks `gh` for nothing: `--ci` is refused before the
+  push, and one line says that no release workflow was watched.
+
 ## [3.41.0] - 2026-12-24
 
 ### Added

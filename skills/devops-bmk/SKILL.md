@@ -106,7 +106,7 @@ forwarded (e.g. `make push fix login bug`). Most have short aliases.
 | `make bump-patch` / `-minor` / `-major` | Bump version in `pyproject.toml` and update the changelog (rules below)                                             |
 | `make commit` \| `c` `[MESSAGE...]`     | Git commit with a timestamped message                                                                               |
 | `make push` \| `p` `[MESSAGE...]`       | Run tests, commit, then push to the remote                                                                          |
-| `make release` \| `r`                   | Tag `v` + the current version, push, create the GitHub release via `gh`; needs a `test-all` pass                    |
+| `make release` \| `r`                   | Tag `v` + the current version, push, make the entry (GitHub or a Gitea); needs a `test-all` pass                    |
 | `make ship` \| `sh`                     | push -> test-all if needed -> release -> wait for a tag-triggered release workflow; `--ci` adds a dispatched CI run |
 | `make build` \| `bld`                   | Build wheel + sdist                                                                                                 |
 | `make build-exe` `[TARGET="..."]`       | Compile onefile executables with Nuitka (`references/windows-and-executables.md`)                                   |
