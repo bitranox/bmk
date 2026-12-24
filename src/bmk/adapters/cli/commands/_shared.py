@@ -20,7 +20,7 @@ from bmk.adapters.stagerunner.output_format_env import read_tool_output_format
 from bmk.domain.enums import ToolOutputFormat, VenvProvisioning
 
 from .. import safe_console
-from ..config_load import load_config, report_load_failure
+from ..config_load import load_config
 from ..context import CLIContext
 from ..exit_codes import ExitCode
 from ..typed_click import get_current_context
@@ -173,25 +173,31 @@ def configured_gitea() -> GiteaHosts:
 
     A value the ``.env`` changed makes its entry unusable (see
     :mod:`bmk.adapters.stagerunner.release_host.settings`). Problems travel inside the result, so
-    only a release to that host stops. Outside the CLI there is no section.
+    only a release to that host stops. A configuration that did not load is a problem of the whole
+    section: whether it has an entry for the host is then unknown, not answered with no. Outside
+    the CLI there is no section.
     """
     from bmk.adapters.stagerunner.release_host.settings import (  # noqa: PLC0415 - see run_command
         SECTION,
         GiteaHosts,
         parse_gitea_hosts,
+        unread_gitea_hosts,
     )
 
     ctx = click.get_current_context(silent=True)
     obj = ctx.find_root().obj if ctx is not None else None
     if not isinstance(obj, CLIContext):
         return GiteaHosts()
+    if obj.config_error is not None:
+        options = "" if obj.profile is None and obj.env_file is None else " with the same --profile and --env-file"
+        return unread_gitea_hosts(f"the configuration could not be loaded; run 'bmk config'{options} to see why")
     if SECTION not in obj.config:
         return GiteaHosts()  # the usual case, not worth a second load of the configuration
     with _silent_config_library():
         own = load_config(obj.services, profile=obj.profile, env_file=NO_DOTENV, set_overrides=obj.set_overrides)
     if own.error is not None:
-        report_load_failure(own.error, show_traceback=obj.traceback)
-        get_current_context().exit(ExitCode.CONFIG_ERROR)
+        # "bmk config" loads with the .env and shows nothing of this, so the reason is given here.
+        return unread_gitea_hosts(f"the configuration could not be loaded without the .env file: {own.error}")
     return parse_gitea_hosts(obj.config.get(SECTION), without_dotenv=own.config.get(SECTION, default={}))
 
 

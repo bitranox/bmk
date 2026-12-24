@@ -16,6 +16,7 @@ Contents:
     * :class:`GiteaServer` - one validated entry.
     * :class:`GiteaHosts` - every entry, and why some cannot be used.
     * :func:`parse_gitea_hosts` - the raw section as :class:`GiteaHosts`.
+    * :func:`unread_gitea_hosts` - the same for a section that could not be read.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from ..validation_words import model_keys, refusal_line
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-__all__ = ["GiteaHosts", "GiteaServer", "parse_gitea_hosts"]
+__all__ = ["GiteaHosts", "GiteaServer", "parse_gitea_hosts", "unread_gitea_hosts"]
 
 SECTION = "gitea"
 
@@ -152,6 +153,11 @@ def parse_gitea_hosts(section: object, *, without_dotenv: object) -> GiteaHosts:
         servers={host: server for host, server in own.servers.items() if not replaced and host not in foreign},
         problems={**own.problems, **foreign},
     )
+
+
+def unread_gitea_hosts(reason: str) -> GiteaHosts:
+    """A section nobody could read: no entry, and ``reason`` as the problem of the whole section."""
+    return GiteaHosts(problems={"": (reason,)})
 
 
 def _own_entries(section: object) -> GiteaHosts:

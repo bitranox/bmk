@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -586,8 +587,109 @@ def test_a_configuration_that_loads_only_with_the_dotenv_is_reported_as_that(
 
     result = project.run(services=replace(services, get_config=get_config))
 
-    assert (result.exit_code, project.tags()) == (78, [])
-    assert "Error: cannot read the file" in result.stderr
+    assert (result.exit_code, project.tags()) == (1, [])
+    said = result.output + result.stderr
+    assert "the configuration could not be loaded without the .env file: cannot read the file" in said
+
+
+#: Configurations that do not load: the user file, the project's ``.env``, the caller's variables.
+_BROKEN: dict[str, tuple[str, str, dict[str, str]]] = {
+    "user-quote": ('[gitea.forge]\napi_url = "https://git.example.com/api/v1\n', "", {}),
+    "user-elsewhere": ("[bmk\n", "", {}),
+    "user-table-twice": ("[gitea.forge]\n[gitea.forge]\n", "", {}),
+    "dotenv-logging": ("", "LOG_CONSOLE_LEVEL=bogus\n", {}),
+    "dotenv-value-and-table": ("", "A=1\nA__B=2\n", {}),
+    "dotenv-gitea-key": ("", "GITEA__FORGE____API_URL=x\n", {}),
+    "dotenv-other-key": ("", "OTHER____Y=x\n", {}),
+    "environment": ("", "", {"LOG_CONSOLE_LEVEL": "bogus"}),
+}
+
+
+@pytest.fixture(params=_BROKEN)
+def broken_configuration(
+    request: pytest.FixtureRequest, project: _Released, user_layer_config_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_file, dotenv, variables = _BROKEN[request.param]
+    user_layer_config_file.write_text(user_file, encoding="utf-8")
+    (project.project / ".env").write_text(dotenv, encoding="utf-8")
+    for line in dotenv.splitlines():
+        # Logging loads a .env into os.environ, which only a name monkeypatch knows is taken back from.
+        name = line.partition("=")[0]
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+
+
+_NOT_LOADED = "bmk's [gitea] section cannot be used: the configuration could not be loaded; run 'bmk config' to see why"
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.usefixtures("broken_configuration")
+def test_a_configuration_that_does_not_load_stops_the_release_before_the_push(project: _Released) -> None:
+    result = project.run()
+
+    assert (result.exit_code, project.tags()) == (1, [])
+    assert _NOT_LOADED in result.output + result.stderr
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.usefixtures("broken_configuration")
+def test_a_configuration_that_does_not_load_stops_ship_before_its_push(
+    project: _Released, ship: Callable[..., Result], caplog: pytest.LogCaptureFixture
+) -> None:
+    result = ship("message")
+
+    assert (result.exit_code, project.branches(), project.tags()) == (1, b"", [])
+    assert _NOT_LOADED in _messages(caplog)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.usefixtures("broken_configuration", "project")
+def test_the_command_the_refusal_names_shows_the_reason(
+    cli_runner: CliRunner, production_factory: Callable[[], Any]
+) -> None:
+    result = cli_runner.invoke(cli_mod.cli, ["config"], obj=production_factory)
+
+    assert result.exit_code == 78
+    assert re.search(r"^Error: \S", result.stderr, re.MULTILINE)
+
+
+@pytest.mark.os_agnostic
+def test_the_refusal_asks_for_the_same_options(project: _Released, user_layer_config_file: Path) -> None:
+    profile = user_layer_config_file.parent / "profile" / "work" / "config.toml"
+    profile.parent.mkdir(parents=True)
+    profile.write_text("[bmk\n", encoding="utf-8")
+
+    result = project.run("--profile", "work")
+
+    assert (result.exit_code, project.tags()) == (1, [])
+    assert "run 'bmk config' with the same --profile and --env-file to see why" in result.output + result.stderr
+
+
+@pytest.mark.os_posix
+@pytest.mark.usefixtures("broken_configuration")
+@pytest.mark.parametrize("command", ["release", "ship"])
+def test_a_configuration_that_does_not_load_does_not_stop_a_release_to_github(
+    project: _Released,
+    ship: Callable[..., Result],
+    git_project: Callable[..., None],
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+) -> None:
+    git_project("remote", "set-url", "origin", "git@github.com:acme/tool.git")
+    folder = tmp_path_factory.mktemp("gh")
+    calls = folder / "calls"
+    (folder / "gh").write_text(f'#!/bin/sh\necho "$*" >> "{calls}"\n', encoding="utf-8")
+    (folder / "gh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+
+    result = project.run() if command == "release" else ship("message")
+
+    assert result.exit_code == 0, result.stderr
+    assert project.tags() == ["v1.2.3"]
+    assert "release " in calls.read_text(encoding="utf-8")
 
 
 @pytest.mark.os_agnostic
