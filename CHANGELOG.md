@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [3.42.0] - 2026-12-24
+
 ### Added
 
 - `make release` makes the release entry, and attaches the `[tool.bmk.nuitka]` executables, on a
