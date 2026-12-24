@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [3.41.0] - 2026-12-24
+
 ### Added
 
 - A project whose `[tool.ci].os` lists nothing but `windows-*` runners is tested only on the
