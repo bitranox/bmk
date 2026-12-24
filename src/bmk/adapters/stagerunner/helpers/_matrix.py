@@ -18,6 +18,9 @@ import-linter are version-independent and pip-audit is env-based, so they are no
 Each minor in ``[tool.ci] free-threaded`` gets a second cell on its free-threaded build
 (``3.15t``, venv ``.venv-3.15t``), right after the regular one, as the CI matrix adds one. An entry
 CI refuses is refused here too, before anything is installed.
+
+A project tested only on Windows (``run_tests``, see ``windows.gate.windows_cell_tests``) runs each
+cell's pytest on the Windows host and its pyright here, so the cell still needs its venv on this side.
 """
 
 from __future__ import annotations
@@ -28,7 +31,8 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, NamedTuple
+from functools import partial
+from typing import TYPE_CHECKING, NamedTuple, TypeAlias
 
 from pydantic import ValidationError
 
@@ -53,6 +57,7 @@ from bmk.adapters.stagerunner.venv import (
     venv_python,
     venv_version,
 )
+from bmk.adapters.stagerunner.windows.gate import CellTests, GateExit
 from bmk.domain.enums import RefusalKind
 from bmk.domain.errors import RefusalError
 
@@ -73,6 +78,7 @@ __all__ = [
     "pytest_marker_args",
     "resolve_workers",
     "run_version_cell",
+    "windows_outcome",
 ]
 
 MAX_DETAIL_LINES = 40  # how much of a failing tool's output to surface per cell
@@ -115,6 +121,15 @@ class _GateOutcome(NamedTuple):
     status: CellStatus
     detail: str
 
+
+#: Runs a cell's tests elsewhere, given its Python; see ``windows.gate.windows_cell_tests``.
+RemoteCellTests: TypeAlias = "Callable[[str | None], CellTests]"
+
+_WINDOWS_STATUS = {
+    GateExit.PASSED: CellStatus.PASSED,
+    GateExit.TESTS_FAILED: CellStatus.FAIL,
+    GateExit.CANNOT_RUN: CellStatus.ERROR,
+}
 
 _VERDICT_PREFIXES = ("FAILED", "ERROR", "error:")
 
@@ -189,8 +204,30 @@ def cell_pytest_argv(python: Path, project_dir: Path, *, pytest_workers: str, en
     return [str(python), "-m", "pytest", *parallel, *markers, "-q", "-p", "no:cacheprovider"]
 
 
-def _run_gate_in_venv(venv: Path, project_dir: Path, *, quiet: bool, pytest_workers: str = "1") -> _GateOutcome:
-    """Run pytest then pyright in ``venv``; the first failure wins.
+def windows_outcome(answer: CellTests) -> _GateOutcome:
+    """The Windows host's answer as a cell outcome; a run that could not start is an ERROR, not a FAIL."""
+    status = _WINDOWS_STATUS[answer.code]
+    return _GateOutcome(status, "" if status is CellStatus.PASSED else failure_excerpt(answer.output))
+
+
+def _run_local_tests(python: Path, project_dir: Path, *, pytest_workers: str, env: Mapping[str, str]) -> _GateOutcome:
+    """Run the cell's pytest on this machine."""
+    argv = cell_pytest_argv(python, project_dir, pytest_workers=pytest_workers, env=env)
+    result = subprocess.run(argv, cwd=project_dir, capture_output=True, text=True, check=False, env=env)
+    if result.returncode != 0:
+        return _GateOutcome(CellStatus.FAIL, failure_excerpt(result.stdout + result.stderr))
+    return _GateOutcome(CellStatus.PASSED, "")
+
+
+def _run_gate_in_venv(
+    venv: Path,
+    project_dir: Path,
+    *,
+    quiet: bool,
+    pytest_workers: str = "1",
+    remote: Callable[[], CellTests] | None = None,
+) -> _GateOutcome:
+    """Run pytest then pyright in ``venv``; the first failure wins. ``remote`` replaces the local pytest.
 
     pytest runs from the venv's own interpreter (the project is installed there), with the
     project's ``exclude-markers`` filter (see :func:`cell_pytest_argv`); pyright is pinned at
@@ -198,10 +235,13 @@ def _run_gate_in_venv(venv: Path, project_dir: Path, *, quiet: bool, pytest_work
     """
     python = venv_python(venv)
     env = cell_env(venv)
-    pytest_cmd = cell_pytest_argv(python, project_dir, pytest_workers=pytest_workers, env=env)
-    result = subprocess.run(pytest_cmd, cwd=project_dir, capture_output=True, text=True, check=False, env=env)
-    if result.returncode != 0:
-        return _GateOutcome(CellStatus.FAIL, failure_excerpt(result.stdout + result.stderr))
+    tested = (
+        windows_outcome(remote())
+        if remote is not None
+        else _run_local_tests(python, project_dir, pytest_workers=pytest_workers, env=env)
+    )
+    if tested.status is not CellStatus.PASSED:
+        return tested
 
     # The same runs as make test's pyright stage (pyright_runs): pyright checks one platform per
     # run, so a cell typed for the host alone passes a Windows-only error that only the older Python
@@ -217,7 +257,14 @@ def _run_gate_in_venv(venv: Path, project_dir: Path, *, quiet: bool, pytest_work
     return _GateOutcome(CellStatus.PASSED, "")
 
 
-def run_version_cell(project_dir: Path, minor: str, *, quiet: bool, pytest_workers: str = "1") -> CellResult:
+def run_version_cell(
+    project_dir: Path,
+    minor: str,
+    *,
+    quiet: bool,
+    pytest_workers: str = "1",
+    run_tests: RemoteCellTests | None = None,
+) -> CellResult:
     """Provision ``.venv-<minor>`` and run its gates. Provisioning failure is ERROR, not FAIL.
 
     ``install_python=False``: :func:`main` already prepared every minor, serially, before any cell.
@@ -226,11 +273,12 @@ def run_version_cell(project_dir: Path, minor: str, *, quiet: bool, pytest_worke
     if venv is None:
         return CellResult(minor, "?", CellStatus.ERROR, "could not provision a venv for this Python")
     version = venv_version(venv) or "?"
-    outcome = _run_gate_in_venv(venv, project_dir, quiet=quiet, pytest_workers=pytest_workers)
+    remote = partial(run_tests, minor) if run_tests is not None else None
+    outcome = _run_gate_in_venv(venv, project_dir, quiet=quiet, pytest_workers=pytest_workers, remote=remote)
     return CellResult(minor, version, outcome.status, outcome.detail)
 
 
-def _run_default_cell(project_dir: Path, *, quiet: bool, pytest_workers: str) -> int:
+def _run_default_cell(project_dir: Path, *, quiet: bool, pytest_workers: str, run_tests: RemoteCellTests | None) -> int:
     """No classifiers: test the default ``.venv`` once, WARN, and return its exit code.
 
     The warning names the version actually tested so a green run is not mistaken for full-
@@ -246,7 +294,8 @@ def _run_default_cell(project_dir: Path, *, quiet: bool, pytest_workers: str) ->
     )
     if venv is None:
         return 1
-    outcome = _run_gate_in_venv(venv, project_dir, quiet=quiet, pytest_workers=pytest_workers)
+    remote = partial(run_tests, None) if run_tests is not None else None
+    outcome = _run_gate_in_venv(venv, project_dir, quiet=quiet, pytest_workers=pytest_workers, remote=remote)
     _print_report([CellResult("default", version or "?", outcome.status, outcome.detail)])
     return 0 if outcome.status is CellStatus.PASSED else 1
 
@@ -394,6 +443,7 @@ def _run_matrix(
     run_cell: Callable[..., CellResult] = run_version_cell,
     prepare_minors: Callable[..., None] = ensure_minors_installed,
     env: Mapping[str, str] | None = None,
+    run_tests: RemoteCellTests | None = None,
 ) -> int:
     """Run the version matrix; exit non-zero if any cell is not PASS.
 
@@ -420,7 +470,10 @@ def _run_matrix(
         configured = _configured_pytest_workers(project_dir, env)
         if not cells:
             return _run_default_cell(
-                project_dir, quiet=quiet, pytest_workers=split_workers(configured, cells=1, cpus=os.cpu_count())
+                project_dir,
+                quiet=quiet,
+                pytest_workers=split_workers(configured, cells=1, cpus=os.cpu_count()),
+                run_tests=run_tests,
             )
         workers = resolve_workers(project_dir, cells, env=env)
     except RefusalError as exc:
@@ -431,8 +484,11 @@ def _run_matrix(
 
     prepare_minors(project_dir, cells, quiet=quiet)
 
+    # Handed over only when set, so a run_cell that tests on this machine need not know the option.
+    remote = {"run_tests": run_tests} if run_tests is not None else {}
+
     def run(request: str) -> CellResult:
-        return run_cell(project_dir, request, quiet=quiet, pytest_workers=pytest_workers)
+        return run_cell(project_dir, request, quiet=quiet, pytest_workers=pytest_workers, **remote)
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         results = list(pool.map(run, cells))
@@ -479,6 +535,7 @@ def main(
     run_cell: Callable[..., CellResult] = run_version_cell,
     prepare_minors: Callable[..., None] = ensure_minors_installed,
     env: Mapping[str, str] | None = None,
+    run_tests: RemoteCellTests | None = None,
 ) -> int:
     """Run the version matrix; exit non-zero if any cell is not PASS. Record a pass for release.
 
@@ -494,13 +551,19 @@ def main(
         run_cell: The per-version unit of work; see ``_run_matrix``.
         prepare_minors: Installs every declared Python before the cells; see ``_run_matrix``.
         env: Read for the worker settings; ``os.environ`` when None.
+        run_tests: Runs each cell's tests on another host; None runs them on this machine.
 
     Returns:
         0 when every cell passed, 1 when one did not, 2 on a refused setting.
     """
     tested_tree = clean_tree(project_dir)
     exit_code = _run_matrix(
-        project_dir=project_dir, quiet=quiet, run_cell=run_cell, prepare_minors=prepare_minors, env=env
+        project_dir=project_dir,
+        quiet=quiet,
+        run_cell=run_cell,
+        prepare_minors=prepare_minors,
+        env=env,
+        run_tests=run_tests,
     )
     if exit_code == 0:
         _record_the_pass(project_dir, tested_tree)

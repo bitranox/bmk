@@ -28,7 +28,7 @@ from .venv import (
     venv_python,
     venv_sync_disabled,
 )
-from .windows.gate import LocalTestsAction, WindowsTestsAction
+from .windows.gate import IntegrationTestsAction, LocalTestsAction, WindowsTestsAction, windows_cell_tests
 from .windows.ssh_runner import SshRemoteRunner
 
 if TYPE_CHECKING:
@@ -70,6 +70,7 @@ def matrix_action(ctx: StageContext) -> int:
     return _matrix.main(
         project_dir=ctx.project_dir,
         quiet=ctx.output_format is not ToolOutputFormat.TEXT,
+        run_tests=windows_cell_tests(ctx, runner=SshRemoteRunner()),
     )
 
 
@@ -178,7 +179,7 @@ _COV_PIPELINE: tuple[Stage, ...] = (
 )
 
 _TEST_INTEGRATION_PIPELINE: tuple[Stage, ...] = (
-    Stage("pytest_integration", 10, ToolAction(tools.integration_pytest_argv)),
+    Stage("pytest_integration", 10, IntegrationTestsAction(tools.integration_pytest_argv, runner=SshRemoteRunner())),
 )
 
 

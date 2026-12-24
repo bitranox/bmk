@@ -4,8 +4,8 @@ The suite runs on a Windows host against the SAME tree, read from the share this
 mounts: the host maps the share, syncs a venv of its own from ``uv.lock`` and runs pytest there.
 Only pytest is run. The type check already covers Windows on this side (``make test`` runs pyright
 once per platform ``[tool.ci].os`` declares, see ``project.pyright_runs``), and ruff, bandit,
-pip-audit and import-linter give the same answer on any OS. Coverage is not measured on Windows:
-the Linux run enforces the floor.
+pip-audit and import-linter give the same answer on any OS. Coverage is not measured on Windows when
+the suite also runs on this side: that run enforces the floor.
 
 In ``make test`` the gate is the last stage, after every Linux check, and runs only when
 ``[tool.ci].os`` lists a ``windows-*`` runner: silently skipped otherwise, skipped with one stderr
@@ -13,7 +13,9 @@ line under ``BMK_SKIP_WINDOWS=1``, and a loud refusal when Windows is listed but
 section is not configured. ``bmk test-windows`` runs it on request, whatever ``[tool.ci].os`` says.
 
 A project whose ``[tool.ci].os`` lists nothing but ``windows-*`` runners is not tested on this side at
-all (:class:`LocalTestsAction`), so this gate is its only test run and the skip is refused for it.
+all (:class:`LocalTestsAction`), so this gate is its only test run: the skip is refused for it, and its
+coverage floor is enforced on the Windows host. Its integration tests (:class:`IntegrationTestsAction`)
+and the tests of every ``make test-all`` cell (:func:`windows_cell_tests`) run there too.
 
 The transport is a :class:`RemoteRunner`, injected: bmk's own suite drives the gate with a fake one
 and never opens an ssh connection.
@@ -26,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import re
 import sys
+import threading
 import uuid
 from dataclasses import dataclass
 from enum import Enum, IntEnum
@@ -48,6 +51,7 @@ from ..helpers._parallel import (
     resolve_test_workers,
     xdist_args,
 )
+from ..output import CapturingSink
 from ..project import pyright_platforms, windows_only
 from ..venv import desired_python_minor, sync_extras
 
@@ -66,17 +70,21 @@ __all__ = [
     "AgentResult",
     "AgentStage",
     "BuildAgentRequest",
+    "CellTests",
     "GateExit",
     "GateVerdict",
+    "IntegrationTestsAction",
     "LocalTestsAction",
     "RemoteOutcome",
     "RemoteRunner",
     "WindowsRefusedError",
+    "WindowsTests",
     "WindowsTestsAction",
     "plan_request",
     "read_password",
     "share_relative_path",
     "verdict",
+    "windows_cell_tests",
     "windows_listed",
 ]
 
@@ -88,6 +96,10 @@ RESULT_MARKER = "BMK-WINDOWS-RESULT "
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 _FAILED_TESTS = frozenset({1, 2, 5})  # failures, interrupted by collection errors, nothing collected
 _NOT_A_NAME = re.compile(r"[^A-Za-z0-9._-]")
+_SKIP_REFUSED = (
+    f"Error: {SKIP_ENV}=1 is refused: [tool.ci].os lists only windows runners, "
+    "so skipping them would run no test at all\n"
+)
 _CONFIG_KEYS = "host, user, ssh_key, share_unc, local_share_root and password_file"
 
 
@@ -102,6 +114,14 @@ class AgentStage(str, Enum):
     BUILD = "build"  # a build: Nuitka compiling the executable
     SMOKE = "smoke"  # a build: the executable's --version run
     COPY = "copy"  # a build: copying the executable back to the share; rc 0 here is success
+
+
+class WindowsTests(str, Enum):
+    """Which tests a run on the Windows host is for."""
+
+    UNIT = "unit"  # make test's suite, with the coverage floor when it runs nowhere else
+    INTEGRATION = "integration"  # the integration lane: only the tests carrying that marker
+    CELL = "cell"  # one Python version of make test-all, which measures no coverage
 
 
 class GateExit(IntEnum):
@@ -197,6 +217,21 @@ class AgentResult(BaseModel):
 
 
 @dataclass(frozen=True, slots=True)
+class RemoteTests:
+    """Which tests a run is for, and how; the default is ``make test``'s suite beside a local run.
+
+    Attributes:
+        tests: The tests to run.
+        floor: Measure coverage on the Windows host and enforce the project's floor there.
+        python: The Python to test on; None for the newest one the project declares.
+    """
+
+    tests: WindowsTests = WindowsTests.UNIT
+    floor: bool = False
+    python: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class RemoteOutcome:
     """What a remote run came back with.
 
@@ -287,26 +322,54 @@ def share_relative_path(project_dir: Path, settings: WindowsSettings) -> str:
     return "\\".join(relative.parts)
 
 
-def _venv_name(project_dir: Path, settings: WindowsSettings, project_rel: str) -> str:
-    """One persistent venv per project PATH: two checkouts of one project never share a venv."""
+def _venv_name(project_dir: Path, settings: WindowsSettings, project_rel: str, *, python: str | None) -> str:
+    """One persistent venv per project PATH: two checkouts of one project never share a venv.
+
+    A version cell of ``make test-all`` gets one per Python as well, or each cell would rebuild
+    the venv the one before it left.
+    """
     location = f"{settings.share_unc}\\{project_rel}".casefold()
     digest = hashlib.sha256(location.encode("utf-8")).hexdigest()[:10]
-    return f"{_NOT_A_NAME.sub('_', project_dir.name)[:40]}-{digest}"
+    version = f"-{python}" if python else ""
+    return f"{_NOT_A_NAME.sub('_', project_dir.name)[:40]}-{digest}{version}"
 
 
-def _sync_args(project_dir: Path) -> tuple[str, ...]:
-    """``uv sync`` from the lock as it stands (``make test`` already checked it), on the newest
-    classifier's Python, with the dev extra when the project declares one."""
-    minor = desired_python_minor(project_dir)
-    python = ("--python", minor) if minor else ()
-    return ("sync", "--frozen", *python, "--no-default-groups", *sync_extras(project_dir))
+def _sync_args(project_dir: Path, *, python: str | None) -> tuple[str, ...]:
+    """``uv sync`` from the lock as it stands (``make test`` already checked it), on ``python`` or else
+    the newest classifier's, with the dev extra when the project declares one."""
+    request = python or desired_python_minor(project_dir)
+    interpreter = ("--python", request) if request else ()
+    return ("sync", "--frozen", *interpreter, "--no-default-groups", *sync_extras(project_dir))
 
 
 _PARALLEL = frozenset({ParallelSupport.READY, ParallelSupport.XDIST_ONLY})
 
 
-def _pytest_args(ctx: StageContext, probe: ParallelProbe) -> tuple[str, ...]:
-    """The pytest arguments ``make test`` would use, minus coverage.
+def _coverage_args(config: CoverageConfig, plugins: PytestPlugins, *, floor: bool) -> tuple[str, ...]:
+    """Measure coverage and enforce the project's floor, or switch the project's own measuring off.
+
+    A project whose pytest could not be asked still gets the coverage options: without pytest-cov
+    pytest then refuses them loudly, where leaving them out would drop the floor unseen.
+
+    Raises:
+        WindowsRefusedError: The project sets a floor and its pytest does not load pytest-cov.
+    """
+    if not floor or config.fail_under <= 0:
+        return ("--no-cov",) if plugins.cov_loaded else ()
+    if plugins.answered and not plugins.cov_loaded:
+        msg = (
+            f"the coverage floor of {config.fail_under} is measured on the Windows host for this project, which "
+            "needs pytest-cov: add it to the dev extra, or set [tool.coverage.report] fail_under = 0"
+        )
+        raise WindowsRefusedError(msg)
+    sources = [f"--cov={source}" for source in config.coverage_source]
+    return (*sources, "--cov-report=term", f"--cov-fail-under={config.fail_under}")
+
+
+def _pytest_args(ctx: StageContext, probe: ParallelProbe, *, tests: WindowsTests, floor: bool) -> tuple[str, ...]:
+    """The pytest arguments the same tests would get on this machine.
+
+    ``floor`` says the Windows host measures the coverage; see :func:`_coverage_args`.
 
     What the project's pytest loads is asked of this machine's project venv, synced from the same
     lock the Windows venv is: the marker filter combines with the project's own ``-m`` and xdist is
@@ -314,24 +377,32 @@ def _pytest_args(ctx: StageContext, probe: ParallelProbe) -> tuple[str, ...]:
     has no answer, and the run stays serial with the plain exclusion.
 
     Raises:
-        WindowsRefusedError: ``BMK_TEST_WORKERS`` holds something that is no worker setting.
+        WindowsRefusedError: ``BMK_TEST_WORKERS`` holds something that is no worker setting, or the
+            coverage floor cannot be measured.
     """
     python = resolve_test_python(ctx)
     plugins = probe(python, env=ctx.env, cwd=ctx.project_dir) if python else PytestPlugins(answered=False)
     config = CoverageConfig.from_pyproject(ctx.project_dir)
+    coverage = _coverage_args(config, plugins, floor=floor)
+    if tests is WindowsTests.INTEGRATION:  # the same selection as tools.integration_pytest_argv
+        return ("-m", "integration", *coverage, "--tb=short", "-q", *ctx.args)
     try:
         workers = resolve_test_workers(config.workers, env=ctx.env)
     except RefusalError as exc:
         raise WindowsRefusedError(str(exc)) from None
     parallel = xdist_args(workers if plugins.support in _PARALLEL else "1", project=plugins)
     markers = marker_args(config.exclude_markers, project=plugins)
-    no_cov = ["--no-cov"] if plugins.cov_loaded else []
     verbosity = "-q" if ctx.output_format is ToolOutputFormat.JSON else config.pytest_verbosity
-    return (*parallel, *markers, *no_cov, "--tb=short", verbosity)
+    return (*parallel, *markers, *coverage, "--tb=short", verbosity)
 
 
 def plan_request(
-    ctx: StageContext, settings: WindowsSettings, *, fresh: bool, probe: ParallelProbe = probe_parallel
+    ctx: StageContext,
+    settings: WindowsSettings,
+    *,
+    fresh: bool,
+    probe: ParallelProbe = probe_parallel,
+    run: RemoteTests = RemoteTests(),
 ) -> AgentRequest:
     """Everything the agent needs for one run of this project.
 
@@ -345,9 +416,9 @@ def plan_request(
         drive=settings.drive,
         user=settings.user,
         project_rel=project_rel,
-        venv_name=_venv_name(ctx.project_dir, settings, project_rel),
-        sync_args=_sync_args(ctx.project_dir),
-        pytest_args=_pytest_args(ctx, probe),
+        venv_name=_venv_name(ctx.project_dir, settings, project_rel, python=run.python),
+        sync_args=_sync_args(ctx.project_dir, python=run.python),
+        pytest_args=_pytest_args(ctx, probe, tests=run.tests, floor=run.floor),
         fresh=fresh,
     )
 
@@ -416,7 +487,7 @@ def _missing_config_line(config: WindowsConfig, *, standalone: bool, skippable: 
     """The one line naming the config to set (and, where ``make test`` accepts it, the opt-out)."""
     if config.problems:
         return f"bmk's [windows] config is refused: {'; '.join(config.problems)}"
-    why = "bmk test-windows needs" if standalone else "[tool.ci].os lists a windows runner, so make test needs"
+    why = "bmk test-windows needs" if standalone else "[tool.ci].os lists a windows runner, so its tests need"
     tail = "" if standalone or not skippable else f", or skip the Windows tests for one run with {SKIP_ENV}=1"
     return f"{why} bmk's [windows] config: set {_CONFIG_KEYS} under [windows] in bmk's configuration{tail}"
 
@@ -434,6 +505,7 @@ class WindowsTestsAction:
             say, and honour ``--fresh`` in the pipeline arguments.
         probe: Asks the project's pytest what it loads (injectable for tests).
         on_windows: Whether bmk runs on Windows (injectable for tests).
+        tests: Which tests to run.
     """
 
     def __init__(
@@ -443,8 +515,10 @@ class WindowsTestsAction:
         standalone: bool = False,
         probe: ParallelProbe = probe_parallel,
         on_windows: bool = sys.platform == "win32",
+        tests: WindowsTests = WindowsTests.UNIT,
     ) -> None:
         self._runner = runner
+        self._tests = tests
         self._standalone = standalone
         self._probe = probe
         self._on_windows = on_windows
@@ -455,10 +529,7 @@ class WindowsTestsAction:
             if not windows_listed(ctx.project_dir):
                 return GateExit.PASSED
             if _skip_requested(ctx) and only_run:
-                sink.write(
-                    f"Error: {SKIP_ENV}=1 is refused: [tool.ci].os lists only windows runners, "
-                    "so skipping them would run no test at all\n"
-                )
+                sink.write(_SKIP_REFUSED)
                 return GateExit.CANNOT_RUN
             if _skip_requested(ctx):
                 sys.stderr.write(f"bmk: Windows tests skipped ({SKIP_ENV}=1)\n")
@@ -469,18 +540,118 @@ class WindowsTestsAction:
                 f"Error: {_missing_config_line(ctx.windows, standalone=self._standalone, skippable=not only_run)}\n"
             )
             return GateExit.CANNOT_RUN
+        run = RemoteTests(tests=self._tests, floor=only_run and self._tests is WindowsTests.UNIT)
+        fresh = self._standalone and "--fresh" in ctx.args
         try:
-            return self._run(ctx, settings, sink)
+            request = plan_request(ctx, settings, fresh=fresh, probe=self._probe, run=run)
+            return _run_remote(request, settings, runner=self._runner, sink=sink)
         except WindowsRefusedError as exc:
-            sink.write(f"Error: Windows gate could not run: {exc}\n")
+            sink.write(_could_not_run(exc))
             return GateExit.CANNOT_RUN
 
-    def _run(self, ctx: StageContext, settings: WindowsSettings, sink: OutputSink) -> int:
-        fresh = self._standalone and "--fresh" in ctx.args
-        request = plan_request(ctx, settings, fresh=fresh, probe=self._probe)
-        password = read_password(settings.password_file)
-        sink.write(f"bmk: running the test suite on {settings.host} ({settings.drive}\\{request.project_rel})\n")
-        outcome = self._runner(settings, request, password=password, sink=sink)
-        decided = verdict(outcome, host=settings.host)
-        sink.write(f"{decided.line}\n")
-        return decided.code
+
+def _could_not_run(exc: WindowsRefusedError) -> str:
+    return f"Error: Windows gate could not run: {exc}\n"
+
+
+def _run_remote(
+    request: AgentRequest, settings: WindowsSettings, *, runner: RemoteRunner, sink: OutputSink
+) -> GateExit:
+    """Run one request on the host and report its verdict.
+
+    Raises:
+        WindowsRefusedError: The share password cannot be read.
+    """
+    password = read_password(settings.password_file)
+    sink.write(f"bmk: running the test suite on {settings.host} ({settings.drive}\\{request.project_rel})\n")
+    decided = verdict(runner(settings, request, password=password, sink=sink), host=settings.host)
+    sink.write(f"{decided.line}\n")
+    return decided.code
+
+
+class IntegrationTestsAction(ToolAction):
+    """The integration lane: here, or on the Windows host for a project tested only there.
+
+    Args:
+        build_argv: The command that runs the integration tests on this machine.
+        runner: The transport that runs the agent on the host.
+        probe: Asks the project's pytest what it loads (injectable for tests).
+        on_windows: Whether bmk runs on Windows (injectable for tests).
+    """
+
+    def __init__(
+        self,
+        build_argv: Callable[[StageContext], list[str]],
+        *,
+        runner: RemoteRunner,
+        probe: ParallelProbe = probe_parallel,
+        on_windows: bool = sys.platform == "win32",
+    ) -> None:
+        super().__init__(build_argv)
+        self._on_windows = on_windows
+        self._remote = WindowsTestsAction(
+            runner=runner, probe=probe, on_windows=on_windows, tests=WindowsTests.INTEGRATION
+        )
+
+    def __call__(self, ctx: StageContext, sink: OutputSink) -> int:
+        if _left_to_windows(ctx, on_windows=self._on_windows):
+            return self._remote(ctx, sink)
+        return super().__call__(ctx, sink)
+
+
+@dataclass(frozen=True, slots=True)
+class CellTests:
+    """What the Windows host answered for one Python version.
+
+    Attributes:
+        code: The gate's exit code.
+        output: Everything the run printed, its verdict line last.
+    """
+
+    code: GateExit
+    output: str
+
+
+def windows_cell_tests(
+    ctx: StageContext,
+    *,
+    runner: RemoteRunner,
+    probe: ParallelProbe = probe_parallel,
+    on_windows: bool = sys.platform == "win32",
+) -> Callable[[str | None], CellTests] | None:
+    """How a ``make test-all`` cell runs its tests on the Windows host; None when it runs them here.
+
+    The returned function takes the cell's Python (None for a project that declares none). The cells
+    call it from parallel threads and it lets one run through at a time: each run already spreads
+    over the host's CPUs, which this machine's worker split knows nothing about.
+
+    Args:
+        ctx: The stage context of the ``test-all`` run.
+        runner: The transport that runs the agent on the host.
+        probe: Asks the project's pytest what it loads (injectable for tests).
+        on_windows: Whether bmk runs on Windows (injectable for tests).
+    """
+    if not _left_to_windows(ctx, on_windows=on_windows):
+        return None
+    one_at_a_time = threading.Lock()
+
+    def run(python: str | None) -> CellTests:
+        settings = ctx.windows.settings
+        if _skip_requested(ctx):
+            return CellTests(GateExit.CANNOT_RUN, _SKIP_REFUSED)
+        if settings is None:
+            line = _missing_config_line(ctx.windows, standalone=False, skippable=False)
+            return CellTests(GateExit.CANNOT_RUN, f"Error: {line}\n")
+        sink = CapturingSink()
+        try:
+            with one_at_a_time:
+                request = plan_request(
+                    ctx, settings, fresh=False, probe=probe, run=RemoteTests(tests=WindowsTests.CELL, python=python)
+                )
+                code = _run_remote(request, settings, runner=runner, sink=sink)
+        except WindowsRefusedError as exc:
+            sink.write(_could_not_run(exc))
+            code = GateExit.CANNOT_RUN
+        return CellTests(code, sink.getvalue())
+
+    return run
