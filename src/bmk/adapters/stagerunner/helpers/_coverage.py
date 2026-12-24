@@ -52,6 +52,7 @@ from bmk.adapters.stagerunner.helpers._parallel import (
     xdist_args,
 )
 from bmk.adapters.stagerunner.helpers._toml_config import coerce_table, describe_validation_error
+from bmk.adapters.stagerunner.release_host.remote_url import parse_remote_url
 from bmk.domain.enums import ToolOutputFormat
 from bmk.domain.errors import RefusalError
 
@@ -834,25 +835,10 @@ def get_repo_metadata_from_git() -> RepoRemote | None:
     if proc.returncode != 0:
         return None
 
-    url = proc.stdout.strip()
-    # Handle SSH URLs: git@github.com:owner/repo.git
-    if url.startswith("git@"):
-        parts = url.split(":", 1)
-        if len(parts) == 2:
-            host = parts[0].replace("git@", "")
-            path = parts[1].removesuffix(".git")
-            path_parts = path.split("/")
-            if len(path_parts) >= 2:
-                return RepoRemote(host, path_parts[0], path_parts[1])
-    # Handle HTTPS URLs: https://github.com/owner/repo.git
-    # Also handles embedded auth: https://token@github.com/owner/repo.git
-    elif url.startswith("https://") or url.startswith("http://"):
-        url_without_proto = url.split("://", 1)[1]
-        parts = url_without_proto.removesuffix(".git").split("/")
-        if len(parts) >= 3:
-            host = parts[0].rsplit("@", 1)[-1]
-            return RepoRemote(host, parts[1], parts[2])
-    return None
+    remote = parse_remote_url(proc.stdout.strip())
+    if remote is None or len(remote.segments) < 2:
+        return None
+    return RepoRemote(remote.authority, remote.segments[0], remote.segments[1])
 
 
 # ---------------------------------------------------------------------------
