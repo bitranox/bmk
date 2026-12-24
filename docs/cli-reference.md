@@ -424,12 +424,15 @@ with or without executables: a refused value, a token file that is missing, unre
 proxy and CA settings that no HTTPS client can be made with. The same goes for a `[gitea]` section
 that is broken as a whole (`gitea = 5`, or `api_url` directly below `[gitea]`): it may have been
 meant for any host, so it stops a release to every host that is not on GitHub and has no table of
-its own.
+its own. When the configuration cannot be loaded at all (a syntax error in a file, a refused `LOG_*`
+value, a project's `.env` with a malformed key), bmk cannot know its tables, and a release to any
+host that is not on GitHub stops too; `bmk config` shows the reason.
 
 No configuration a project brings can send the token to another server, and the stage that sends the
-token loads no Python module from the project or from `PYTHONPATH`. That is no protection from the
-project's own code: whatever you run of it under your account, such as its tests, a git hook or a
-pipeline stage it defines, can read the token file as you can.
+token loads no Python module through `PYTHONPATH`, `PYTHONHOME` or the current directory, so none
+from the project, unless the project is installed in the same Python environment as bmk. That is no
+protection from the project's own code: whatever you run of it under your account, such as its
+tests, a git hook or a pipeline stage it defines, can read the token file as you can.
 
 A request to an `http://` address never goes through a proxy, which could read the token. For
 `https://` the proxy variables (`HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`) and the CA variables
