@@ -2,7 +2,7 @@
 
 The release's build stage writes the assets, ``SHA256SUMS`` and ``release.json`` into
 ``<git common dir>/bmk/nuitka/release``; the release stage, a subprocess that knows only the
-project, reads them back and uploads them once the GitHub release exists. The manifest names the
+project, reads them back and uploads them once the release entry exists. The manifest names the
 tree and version it was built for, so a release never uploads another commit's executables.
 
 Contents:
@@ -12,7 +12,7 @@ Contents:
     * :func:`has_nuitka_table` - whether the project asks for executables at all.
     * :func:`write_staged` - the build stage's half.
     * :func:`read_staged` - the release stage's half, every check included.
-    * :func:`release_notes` - the GitHub release body.
+    * :func:`release_notes` - the release entry's notes.
 """
 
 from __future__ import annotations
@@ -150,7 +150,7 @@ def read_staged(project_dir: Path, *, version: str) -> tuple[StagedRelease, list
 
 
 def release_notes(tag: str, staged: StagedRelease | None) -> str:
-    """The GitHub release body: the tag, then one line per executable.
+    """The release entry's notes: the tag, then one line per executable.
 
     Example:
         >>> release_notes("v1.0.0", None)

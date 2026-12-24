@@ -1,4 +1,4 @@
-"""CLI commands for creating git tags and GitHub releases.
+"""CLI commands for creating git tags and release entries.
 
 Provides ``release``, ``rel``, and ``r`` commands that run their pipeline via the Python stage runner.
 
@@ -51,10 +51,11 @@ def run_release(args: tuple[str, ...]) -> None:
 @click.command("release", context_settings=PASSTHROUGH_CONTEXT_SETTINGS)
 @argument("args", nargs=-1, type=click.UNPROCESSED)
 def cli_release(args: tuple[str, ...]) -> None:
-    """Create a versioned release with git tag and GitHub release.
+    """Create a versioned release with git tag and release entry.
 
     Reads the version from pyproject.toml, creates an annotated git tag,
-    pushes to the remote, and optionally creates a GitHub release via gh CLI.
+    pushes to the remote, and creates the release entry: on GitHub via the gh
+    CLI, on a Gitea that bmk's [gitea] section names via its API.
     Refuses, before pushing or tagging, content no ``make test-all`` run
     passed on (``make test`` checks only the newest declared Python).
 

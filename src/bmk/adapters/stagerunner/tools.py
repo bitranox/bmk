@@ -253,7 +253,11 @@ def bump_argv(kind: BumpPart) -> Callable[[StageContext], list[str]]:
 
 
 def release_argv(ctx: StageContext) -> list[str]:
-    return [ctx.python_cmd, _helper("_release.py"), "--project-dir", str(ctx.project_dir), *ctx.args]
+    # The release runs in a subprocess, which reads no bmk configuration of its own. The section
+    # names addresses and token files; no token is in it.
+    configured = ctx.gitea.servers or ctx.gitea.problems
+    gitea = ["--gitea-hosts", ctx.gitea.model_dump_json()] if configured else []
+    return [ctx.python_cmd, _helper("_release.py"), "--project-dir", str(ctx.project_dir), *gitea, *ctx.args]
 
 
 def run_project_argv(ctx: StageContext) -> list[str]:

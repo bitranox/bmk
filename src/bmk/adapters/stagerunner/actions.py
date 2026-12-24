@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -20,6 +21,7 @@ from bmk.domain.stages import normalize_returncode
 
 from . import signals
 from .output import CapturingSink
+from .release_host.choose import NO_ENTRY
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -109,6 +111,26 @@ class ToolAction:
 
     def __call__(self, ctx: StageContext, sink: OutputSink) -> int:
         return run_argv(self._build_argv(ctx), ctx, sink)
+
+
+class ReleaseAction:
+    """Run the release stage and repeat its line about a missing release entry on stderr.
+
+    A passing stage's captured output is dropped, so without this a release that made no entry
+    would look like one that did. A stage that streams its output has shown the line already, and
+    its sink holds nothing to repeat.
+    """
+
+    def __init__(self, build_argv: Callable[[StageContext], list[str]]) -> None:
+        self._release = ToolAction(build_argv)
+
+    def __call__(self, ctx: StageContext, sink: OutputSink) -> int:
+        code = self._release(ctx, sink)
+        if code == 0:
+            for line in sink.getvalue().splitlines():
+                if line.startswith(NO_ENTRY):
+                    sys.stderr.write(f"{line}\n")
+        return code
 
 
 class ToolRunsAction:

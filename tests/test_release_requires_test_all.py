@@ -263,8 +263,6 @@ def test_release_tags_and_pushes_content_that_passed_test_all(
 ) -> None:
     remote = _bare_remote(tmp_path, committed)
     monkeypatch.chdir(tmp_path)
-    # gh would look for a GitHub repository this throwaway remote is not.
-    monkeypatch.setattr(_release, "gh_available", lambda: False)
     tree = record.clean_tree(tmp_path)
     assert tree is not None
     record.record_pass(tmp_path, tree)

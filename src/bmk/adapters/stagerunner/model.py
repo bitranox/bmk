@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Protocol
 from bmk.domain.enums import VenvProvisioning
 
 from .helpers._supply_chain import SupplyChainSettings
+from .release_host.settings import GiteaHosts
 from .windows.settings import WindowsConfig
 
 if TYPE_CHECKING:
@@ -38,6 +39,8 @@ class StageContext:
     ``[windows]`` section, read by the CLI dispatcher for the Windows test gate and the Windows
     executable build. ``nuitka`` is bmk's raw ``[nuitka]`` section, validated only by the release
     stage that builds executables, so a bad section stops that stage and nothing else.
+    ``gitea`` is bmk's ``[gitea]`` section: where the release stages make a release entry for a
+    remote that is not on GitHub.
     """
 
     project_dir: Path
@@ -52,6 +55,7 @@ class StageContext:
     venv_provisioning: VenvProvisioning = VenvProvisioning.NOT_ATTEMPTED
     windows: WindowsConfig = field(default_factory=WindowsConfig)
     nuitka: object = field(default_factory=lambda: _NO_SECTION)
+    gitea: GiteaHosts = field(default_factory=GiteaHosts)
 
 
 class StageAction(Protocol):

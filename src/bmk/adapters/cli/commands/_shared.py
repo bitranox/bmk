@@ -24,6 +24,7 @@ from ..typed_click import get_current_context
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from bmk.adapters.stagerunner.release_host.settings import GiteaHosts
     from bmk.adapters.stagerunner.settings import BmkSettings
     from bmk.adapters.stagerunner.windows.settings import WindowsConfig
 
@@ -72,6 +73,7 @@ def run_command(
     settings = _configured_bmk_settings()
     windows = _configured_windows()
     nuitka = _configured_section("nuitka")
+    gitea = _configured_gitea()
 
     stages = resolve_python_pipeline(cwd, command_prefix)
     if stages is None:
@@ -98,6 +100,7 @@ def run_command(
         venv_provisioning=provisioning,
         windows=windows,
         nuitka=nuitka,
+        gitea=gitea,
     )
     return run_pipeline(stages, ctx)
 
@@ -158,6 +161,32 @@ def _configured_windows() -> WindowsConfig:
     if not isinstance(obj, CLIContext):
         return WindowsConfig()
     return parse_windows_config(obj.config.get("windows", default={}))
+
+
+def _configured_gitea() -> GiteaHosts:
+    """The ``[gitea]`` section the running CLI loaded, with the layer each value came from checked.
+
+    A value a project's ``.env`` could have written makes its entry unusable (see
+    :mod:`bmk.adapters.stagerunner.release_host.settings`). Problems travel inside the result, so
+    only a release to that host stops. Outside the CLI there is no section.
+    """
+    from bmk.adapters.stagerunner.release_host.settings import (  # noqa: PLC0415 - see run_command
+        SECTION,
+        GiteaHosts,
+        parse_gitea_hosts,
+    )
+
+    ctx = click.get_current_context(silent=True)
+    obj = ctx.find_root().obj if ctx is not None else None
+    if not isinstance(obj, CLIContext):
+        return GiteaHosts()
+    config = obj.config
+
+    def layer_of(key: str) -> str | None:
+        origin = config.origin(key)
+        return None if origin is None else origin["layer"]
+
+    return parse_gitea_hosts(config.get(SECTION, default={}), layer_of=layer_of)
 
 
 def _configured_section(name: str) -> object:

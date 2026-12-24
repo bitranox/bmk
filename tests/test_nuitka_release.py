@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from git_over_ssh import bare_repository_behind_ssh
 
 from bmk.adapters.stagerunner.helpers import _release
 from bmk.adapters.stagerunner.helpers import _testall_record as record
@@ -78,6 +79,7 @@ def _project(root: Path, run_git: Callable[..., None], *, table: bool = True, py
     (root / "pyproject.toml").write_text(text, encoding="utf-8")
     run_git("add", "-A")
     run_git("commit", "-q", "-m", "init")
+    run_git("remote", "add", "origin", "git@github.com:acme/mytool.git")
     return root
 
 
@@ -101,7 +103,7 @@ def _ctx(project: Path) -> StageContext:
 
 def _stage(builder: _FakeBuilder, *, gh: bool = True) -> ReleaseBuildAction:
     return ReleaseBuildAction(
-        machine=lambda: Machine(docker=True, uv_binary=Path("uv"), builder=builder), gh_available=lambda: gh
+        machine=lambda: Machine(docker=True, uv_binary=Path("uv"), builder=builder), gh_on_path=lambda: gh
     )
 
 
@@ -125,7 +127,7 @@ def test_a_project_without_the_table_passes_the_stage_untouched(
     def no_machine() -> Machine:
         raise AssertionError("a project without the table must not look at the machine")
 
-    code = ReleaseBuildAction(machine=no_machine, gh_available=lambda: False)(_ctx(project), CapturingSink())
+    code = ReleaseBuildAction(machine=no_machine, gh_on_path=lambda: False)(_ctx(project), CapturingSink())
 
     staging = release_staging_dir(project)
     assert code == 0
@@ -347,13 +349,6 @@ def _calls(log: Path) -> list[list[str]]:
     return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
 
 
-def _bare_remote(project: Path, run_git: Callable[..., None]) -> Path:
-    remote = project.parent / f"{project.name}-remote.git"
-    subprocess.run(["git", "init", "-q", "--bare", str(remote)], capture_output=True, check=True)
-    run_git("remote", "add", "origin", str(remote))
-    return remote
-
-
 def _remote_tags(remote: Path) -> list[str]:
     done = subprocess.run(["git", "-C", str(remote), "tag"], capture_output=True, encoding="utf-8", check=True)
     return done.stdout.split()
@@ -364,7 +359,7 @@ def test_the_release_attaches_the_staged_executables_with_notes_and_checksums(
     tmp_path: Path, git_project: Callable[..., None], fake_gh: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     project = _project(tmp_path, git_project)
-    remote = _bare_remote(project, git_project)
+    remote = bare_repository_behind_ssh(project.parent / f"{project.name}-remote.git", monkeypatch)
     _passed_test_all(project)
     monkeypatch.chdir(project)
     assert _run_stage(project, _FakeBuilder())[0] == 0
@@ -398,7 +393,7 @@ def test_a_release_with_nothing_staged_is_refused_before_pushing_or_tagging(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     project = _project(tmp_path, git_project)
-    remote = _bare_remote(project, git_project)
+    remote = bare_repository_behind_ssh(project.parent / f"{project.name}-remote.git", monkeypatch)
     _passed_test_all(project)
     monkeypatch.chdir(project)
 
@@ -418,7 +413,7 @@ def test_a_failed_upload_fails_the_release_and_running_it_again_uploads_from_the
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     project = _project(tmp_path, git_project)
-    _bare_remote(project, git_project)
+    bare_repository_behind_ssh(project.parent / f"{project.name}-remote.git", monkeypatch)
     _passed_test_all(project)
     monkeypatch.chdir(project)
     builder = _FakeBuilder()

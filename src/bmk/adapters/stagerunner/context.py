@@ -16,6 +16,7 @@ from bmk.domain.enums import VenvProvisioning
 
 from .helpers._supply_chain import SupplyChainSettings
 from .model import StageContext
+from .release_host.settings import GiteaHosts
 from .venv import is_venv, resolve_project_venv, venv_python
 from .windows.settings import WindowsConfig
 
@@ -159,6 +160,7 @@ def build_context(
     venv_provisioning: VenvProvisioning = VenvProvisioning.NOT_ATTEMPTED,
     windows: WindowsConfig | None = None,
     nuitka: object = None,
+    gitea: GiteaHosts | None = None,
 ) -> StageContext:
     """Assemble the StageContext (including the child-process environment)."""
     env = os.environ.copy()
@@ -188,4 +190,5 @@ def build_context(
         venv_provisioning=venv_provisioning,
         windows=windows if windows is not None else WindowsConfig(),
         nuitka=nuitka if nuitka is not None else {},
+        gitea=gitea if gitea is not None else GiteaHosts(),
     )

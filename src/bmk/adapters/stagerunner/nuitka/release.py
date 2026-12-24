@@ -1,8 +1,9 @@
 """The release's build stage: the executables, built before the release pushes anything.
 
 ``make release`` (and ``ship``, through it) runs this stage first. For a project with a
-``[tool.bmk.nuitka]`` table it requires gh (the executables are attached to the GitHub release),
-a clean tree (untracked files count, since the build copies them), and a test-all pass for that
+``[tool.bmk.nuitka]`` table it requires a server that can hold the release entry the
+executables are attached to (gh for a remote on GitHub, else a usable ``[gitea]`` entry), a
+clean tree (untracked files count, since the build copies them), and a test-all pass for that
 tree, then builds every executable of the table for every target into ``<git common dir>/bmk/nuitka/release`` and
 stages the manifest beside them (:mod:`.staged`). A target that fails stops the release before
 anything is pushed or tagged. A project without the table passes the stage untouched.
@@ -22,7 +23,10 @@ from typing import TYPE_CHECKING
 from bmk.domain.enums import ExeOS, ToolOutputFormat
 from bmk.domain.errors import RefusalError
 
+from ..helpers._release import release_remote
 from ..helpers._testall_record import clean_tree, untested_content
+from ..release_host.choose import NoReleaseHost, choose_release_host, remote_push_url
+from ..release_host.github import gh_available
 from .command import BuildOutcome, DiscardSink, Machine, TargetRequest, build_targets
 from .linux import image_for
 from .settings import parse_nuitka_settings
@@ -39,23 +43,19 @@ if TYPE_CHECKING:
 __all__ = ["ReleaseBuildAction"]
 
 
-def _gh_on_path() -> bool:
-    return shutil.which("gh") is not None
-
-
 class ReleaseBuildAction:
     """Build and stage the release's executables, or pass when the project asks for none.
 
     Args:
         machine: Reads what this machine offers (injectable for tests).
-        gh_available: Answers whether gh is on PATH (injectable for tests).
+        gh_on_path: Answers whether gh is on PATH (injectable for tests).
     """
 
     def __init__(
-        self, *, machine: Callable[[], Machine] = Machine.detect, gh_available: Callable[[], bool] = _gh_on_path
+        self, *, machine: Callable[[], Machine] = Machine.detect, gh_on_path: Callable[[], bool] = gh_available
     ) -> None:
         self._machine = machine
-        self._gh_available = gh_available
+        self._gh_on_path = gh_on_path
 
     def __call__(self, ctx: StageContext, sink: OutputSink) -> int:
         """0 when there is nothing to build or every target built; 1 otherwise, nothing pushed."""
@@ -79,10 +79,10 @@ class ReleaseBuildAction:
 
     def _build(self, ctx: StageContext, sink: OutputSink) -> BuildOutcome:
         project_dir = ctx.project_dir
-        if not self._gh_available():
-            raise RefusalError(
-                "[tool.bmk.nuitka] attaches executables to the GitHub release, and gh is not on PATH; install gh"
-            )
+        url = remote_push_url(project_dir, release_remote(project_dir, ctx.args))
+        host = choose_release_host(url, ctx.gitea, gh_on_path=self._gh_on_path)
+        if isinstance(host, NoReleaseHost):
+            raise RefusalError(host.refusal)
         if clean_tree(project_dir) is None:
             raise RefusalError(
                 "a release builds its executables from a clean tree, and git status lists changes "

@@ -1,14 +1,15 @@
-"""Create git tags and GitHub releases for versioned deployments.
+"""Create git tags and release entries for versioned deployments.
 
 Purpose
 -------
 Self-contained release orchestrator for the stagerunner pipeline. Reads the
 project version from ``pyproject.toml``, validates the working tree, creates
-an annotated git tag, pushes to the remote, and optionally creates a GitHub
-release via the ``gh`` CLI. For a project with a ``[tool.bmk.nuitka]`` table it
+an annotated git tag, pushes to the remote, and creates the release entry on the
+server the remote names: GitHub through the ``gh`` CLI, a Gitea configured in
+bmk's ``[gitea]`` section through its API. For a project with a ``[tool.bmk.nuitka]`` table it
 also attaches the executables the release's build stage staged: they are checked
-against this commit before anything is pushed, and uploaded once the GitHub
-release exists.
+against this commit before anything is pushed, and uploaded once the release entry
+exists.
 
 Contents
 --------
@@ -17,13 +18,14 @@ Contents
 
 System Role
 -----------
-Development automation helper executed by ``rel_020_release.sh`` inside the
-stagerunner pipeline. Uses ``_toml_config`` for pyproject parsing and
-``subprocess.run`` for all git/gh operations - no external script imports.
+Development automation helper executed as the ``release`` stage of the ``rel``
+pipeline, in a subprocess. Uses ``_toml_config`` for pyproject parsing,
+``subprocess.run`` for git, and :mod:`..release_host` for the release entry.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import shutil
 import subprocess
@@ -35,35 +37,40 @@ from bmk.adapters.stagerunner.helpers._plugin_manifest import PluginManifest, Pl
 from bmk.adapters.stagerunner.helpers._testall_record import untested_content
 from bmk.adapters.stagerunner.helpers._toml_config import load_pyproject_config
 from bmk.adapters.stagerunner.nuitka.staged import read_staged, release_notes
+from bmk.adapters.stagerunner.release_host.choose import NoReleaseHost, choose_release_host, remote_push_url
+from bmk.adapters.stagerunner.release_host.port import ReleaseHostError
+from bmk.adapters.stagerunner.release_host.settings import GiteaHosts
 from bmk.domain.errors import RefusalError
 from bmk.domain.version import version_problem
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from bmk.adapters.stagerunner.helpers._toml_config import PyprojectConfig
     from bmk.adapters.stagerunner.nuitka.staged import StagedRelease
+    from bmk.adapters.stagerunner.release_host.port import ReleaseHost
 
 __all__ = [
     "cmd_exists",
     "ensure_clean",
     "get_default_remote",
-    "gh_available",
-    "gh_release_create",
-    "gh_release_edit",
-    "gh_release_exists",
-    "gh_release_upload",
     "git_branch",
     "git_create_annotated_tag",
     "git_push",
     "git_tag_exists",
     "main",
     "release",
+    "release_remote",
     "run",
     "shipped_skill_needs_a_bump",
 ]
 
 
+_NO_GITEA = GiteaHosts()
+
+
 # ---------------------------------------------------------------------------
-# Git / GitHub helpers (self-contained, no script imports)
+# Git helpers (self-contained, no script imports)
 # ---------------------------------------------------------------------------
 
 
@@ -97,32 +104,6 @@ def git_create_annotated_tag(name: str, message: str) -> None:
 def git_push(remote: str, ref: str) -> None:
     """Push a ref to a remote repository."""
     run(["git", "push", remote, ref])
-
-
-def gh_available() -> bool:
-    """Check if the GitHub CLI (gh) is available."""
-    return cmd_exists("gh")
-
-
-def gh_release_exists(tag: str) -> bool:
-    """Check if a GitHub release exists for the given tag."""
-    result = run(["gh", "release", "view", tag], check=False, capture=True)
-    return result.returncode == 0
-
-
-def gh_release_create(tag: str, title: str, body: str) -> None:
-    """Create a new GitHub release."""
-    run(["gh", "release", "create", tag, "-t", title, "-n", body], check=False)
-
-
-def gh_release_edit(tag: str, title: str, body: str) -> None:
-    """Edit an existing GitHub release."""
-    run(["gh", "release", "edit", tag, "-t", title, "-n", body], check=False)
-
-
-def gh_release_upload(tag: str, files: list[Path]) -> int:
-    """Upload files to the release, replacing same-named assets; gh's exit code."""
-    return run(["gh", "release", "upload", tag, *(str(f) for f in files), "--clobber"], check=False).returncode
 
 
 def ensure_clean() -> None:
@@ -235,7 +216,15 @@ def shipped_skill_needs_a_bump(project_dir: Path) -> str | None:
     )
 
 
-def _release_assets(project_dir: Path, version: str) -> tuple[StagedRelease, list[Path]] | None:
+def release_remote(project_dir: Path, args: Sequence[str]) -> str:
+    """The remote a release run with ``args`` pushes to: ``--remote``, else the project's default."""
+    chosen = _remote_option().parse_known_args(args)[0].remote
+    return chosen or get_default_remote(load_pyproject_config(project_dir / "pyproject.toml"))
+
+
+def _release_assets(
+    project_dir: Path, version: str, host: ReleaseHost | NoReleaseHost
+) -> tuple[StagedRelease, list[Path]] | None:
     """The content checks before anything is pushed, and the executables the release attaches.
 
     Returns:
@@ -243,37 +232,44 @@ def _release_assets(project_dir: Path, version: str) -> tuple[StagedRelease, lis
 
     Raises:
         RefusalError: test-all has not passed on this content, the staged executables are not
-            this commit's, or the project attaches executables and gh is missing.
+            this commit's, or the project attaches executables and no release entry can be made.
     """
     untested = untested_content(project_dir)
     if untested is not None:
         raise RefusalError(untested)
     staged = read_staged(project_dir, version=version)
-    if staged is not None and not gh_available():
-        raise RefusalError(
-            "[tool.bmk.nuitka] attaches executables to the GitHub release, and gh is not on PATH; install gh"
-        )
+    if staged is not None and isinstance(host, NoReleaseHost):
+        raise RefusalError(host.refusal)
     return staged
 
 
-def _publish_github(tag: str, staged: tuple[StagedRelease, list[Path]] | None) -> int:
-    """Create or edit the GitHub release and attach the executables; 1 when the upload failed."""
-    if not gh_available():
-        print("[release] gh CLI not found; skipping GitHub release creation")
+def _publish(host: ReleaseHost | NoReleaseHost, tag: str, staged: tuple[StagedRelease, list[Path]] | None) -> int:
+    """Create or edit the release entry and attach the executables; 1 when the server did not do it."""
+    if isinstance(host, NoReleaseHost):
+        print(host.line)
         return 0
     notes = release_notes(tag, staged[0] if staged is not None else None)
-    if gh_release_exists(tag):
-        gh_release_edit(tag, tag, notes)
-    else:
-        print(f"[release] Creating GitHub release {tag}")
-        gh_release_create(tag, tag, notes)
+    try:
+        if host.release_exists(tag):
+            host.edit_release(tag, title=tag, notes=notes)
+        else:
+            print(f"[release] Creating {host.label} release {tag}")
+            host.create_release(tag, title=tag, notes=notes)
+    except ReleaseHostError as exc:
+        print(
+            f"[release] the release entry for {tag} was not made ({exc}); the tag is pushed, and "
+            "make release again makes the entry",
+            file=sys.stderr,
+        )
+        return 1
     if staged is None:
         return 0
     print(f"[release] Uploading {len(staged[1])} files to {tag}")
-    uploaded = gh_release_upload(tag, staged[1])
-    if uploaded != 0:
+    try:
+        host.upload_files(tag, staged[1])
+    except ReleaseHostError as exc:
         print(
-            f"[release] uploading the executables to {tag} failed (gh exit {uploaded}); the tag is "
+            f"[release] uploading the executables to {tag} failed ({exc}); the tag is "
             "pushed, and make release again uploads them (from the build cache)",
             file=sys.stderr,
         )
@@ -281,12 +277,13 @@ def _publish_github(tag: str, staged: tuple[StagedRelease, list[Path]] | None) -
     return 0
 
 
-def release(*, project_dir: Path, remote: str | None = None) -> int:
-    """Create a versioned release with git tag and GitHub release.
+def release(*, project_dir: Path, remote: str | None = None, gitea: GiteaHosts = _NO_GITEA) -> int:
+    """Create a versioned release with git tag and release entry.
 
     Args:
         project_dir: Root directory of the project.
         remote: Git remote name. Auto-detected from pyproject.toml if not given.
+        gitea: bmk's ``[gitea]`` section, for a remote that is not on GitHub.
 
     Returns:
         Exit code (0 on success).
@@ -314,7 +311,8 @@ def release(*, project_dir: Path, remote: str | None = None) -> int:
     ensure_clean()
 
     try:
-        staged = _release_assets(project_dir, version)
+        host = choose_release_host(remote_push_url(project_dir, remote), gitea)
+        staged = _release_assets(project_dir, version, host)
     except RefusalError as exc:
         print(f"[release] {exc}", file=sys.stderr)
         return 1
@@ -342,29 +340,34 @@ def release(*, project_dir: Path, remote: str | None = None) -> int:
     print(f"[release] Pushing tag {tag}")
     git_push(remote, tag)
 
-    if _publish_github(tag, staged) != 0:
+    if _publish(host, tag, staged) != 0:
         return 1
     print(f"[release] Done: {tag} tagged and pushed.")
     return 0
 
 
-def main(*, project_dir: Path, remote: str | None = None) -> int:
+def main(*, project_dir: Path, remote: str | None = None, gitea: GiteaHosts = _NO_GITEA) -> int:
     """Main entry point for release utility.
 
     Args:
         project_dir: Root directory of the project.
         remote: Git remote name override.
+        gitea: bmk's ``[gitea]`` section.
 
     Returns:
         Exit code (0 on success).
     """
-    return release(project_dir=project_dir, remote=remote)
+    return release(project_dir=project_dir, remote=remote, gitea=gitea)
 
 
-if __name__ == "__main__":  # pragma: no cover
-    import argparse
+def _remote_option() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--remote", help="Git remote name (default: auto-detect from pyproject.toml or 'origin')")
+    return parser
 
-    parser = argparse.ArgumentParser(description="Create git tags and GitHub releases")
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Create git tags and release entries", parents=[_remote_option()])
     parser.add_argument(
         "--project-dir",
         type=Path,
@@ -372,10 +375,14 @@ if __name__ == "__main__":  # pragma: no cover
         help="Project root directory",
     )
     parser.add_argument(
-        "--remote",
-        type=str,
-        default=None,
-        help="Git remote name (default: auto-detect from pyproject.toml or 'origin')",
+        "--gitea-hosts",
+        type=GiteaHosts.model_validate_json,
+        default=_NO_GITEA,
+        help="bmk's [gitea] section as JSON (the release stage passes it)",
     )
-    args, _unknown = parser.parse_known_args()
-    sys.exit(main(project_dir=args.project_dir, remote=args.remote))
+    return parser
+
+
+if __name__ == "__main__":  # pragma: no cover
+    parsed, _unknown = _parser().parse_known_args()
+    sys.exit(main(project_dir=parsed.project_dir, remote=parsed.remote, gitea=parsed.gitea_hosts))

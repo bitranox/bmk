@@ -8,6 +8,9 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from bmk.adapters.stagerunner.helpers import _release, _testall_record
+from bmk.adapters.stagerunner.release_host import github
+from bmk.adapters.stagerunner.release_host.port import ReleaseHostError
+from bmk.adapters.stagerunner.release_host.settings import GiteaHosts
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -55,25 +58,39 @@ def test_gh_available(monkeypatch: pytest.MonkeyPatch, which: str | None, expect
     def fake_which(_name: str, path: object = None) -> str | None:
         return which
 
-    monkeypatch.setattr(_release.shutil, "which", fake_which)
-    assert _release.gh_available() is expected
+    monkeypatch.setattr(github.shutil, "which", fake_which)
+    assert github.gh_available() is expected
 
 
 @pytest.mark.os_agnostic
 @pytest.mark.parametrize(("rc", "expected"), [(0, True), (1, False)])
 def test_gh_release_exists(monkeypatch: pytest.MonkeyPatch, rc: int, expected: bool) -> None:
-    monkeypatch.setattr(_release.subprocess, "run", _FakeRun(rc))
-    assert _release.gh_release_exists("v1.0.0") is expected
+    monkeypatch.setattr(github.subprocess, "run", _FakeRun(rc))
+    assert github.GitHubHost().release_exists("v1.0.0") is expected
 
 
 @pytest.mark.os_agnostic
 def test_gh_release_create_and_edit_build_argv(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _FakeRun(0)
-    monkeypatch.setattr(_release.subprocess, "run", fake)
-    _release.gh_release_create("v1.2.3", "1.2.3", "notes")
-    _release.gh_release_edit("v1.2.3", "1.2.3", "notes")
-    assert fake.calls[0][:3] == ["gh", "release", "create"]
-    assert fake.calls[1][:3] == ["gh", "release", "edit"]
+    monkeypatch.setattr(github.subprocess, "run", fake)
+    host = github.GitHubHost()
+    host.create_release("v1.2.3", title="1.2.3", notes="notes")
+    host.edit_release("v1.2.3", title="1.2.3", notes="notes")
+    assert fake.calls == [
+        ["gh", "release", "create", "v1.2.3", "-t", "1.2.3", "-n", "notes"],
+        ["gh", "release", "edit", "v1.2.3", "-t", "1.2.3", "-n", "notes"],
+    ]
+
+
+@pytest.mark.os_agnostic
+def test_only_a_failed_gh_upload_is_an_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """gh prints why a create or an edit failed; the release goes on, as the tag is pushed."""
+    monkeypatch.setattr(github.subprocess, "run", _FakeRun(4))
+    host = github.GitHubHost()
+    host.create_release("v1.2.3", title="t", notes="n")
+    host.edit_release("v1.2.3", title="t", notes="n")
+    with pytest.raises(ReleaseHostError, match="gh exit 4"):
+        host.upload_files("v1.2.3", [tmp_path])
 
 
 @pytest.mark.os_agnostic
@@ -86,7 +103,7 @@ def test_main_delegates_to_release(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
 
     monkeypatch.setattr(_release, "release", fake_release)
     assert _release.main(project_dir=tmp_path, remote="upstream") == 0
-    assert seen == {"project_dir": tmp_path, "remote": "upstream"}
+    assert seen == {"project_dir": tmp_path, "remote": "upstream", "gitea": GiteaHosts()}
 
 
 # ---------------------------------------------------------------------------

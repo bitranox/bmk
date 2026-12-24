@@ -11,6 +11,9 @@ from fakes import fake_of
 from bmk.adapters.stagerunner.helpers import _release
 from bmk.adapters.stagerunner.helpers._release import cmd_exists, get_default_remote
 from bmk.adapters.stagerunner.helpers._toml_config import PyprojectConfig
+from bmk.adapters.stagerunner.release_host.choose import choose_release_host
+from bmk.adapters.stagerunner.release_host.github import GitHubHost
+from bmk.adapters.stagerunner.release_host.settings import GiteaHosts
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -230,7 +233,7 @@ class TestReleaseOrchestrator:
     @pytest.fixture
     def mock_release_deps(self, monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         """Patch all external dependencies of release() and return call tracker."""
-        calls: dict[str, list[Any]] = {"push": [], "tag_create": [], "gh_create": [], "gh_edit": []}
+        calls: dict[str, list[Any]] = {"push": [], "tag_create": [], "gh_create": [], "gh_edit": [], "gh_existing": []}
 
         config = _make_config({"project": {"name": "test", "version": "1.2.3"}})
 
@@ -248,19 +251,22 @@ class TestReleaseOrchestrator:
         def git_create_annotated_tag(name: str, _message: str) -> None:
             calls["tag_create"].append(name)
 
-        def gh_release_create(tag: str, _title: str, _body: str) -> None:
-            calls["gh_create"].append(tag)
+        class _Host(GitHubHost):
+            def release_exists(self, tag: str) -> bool:
+                return tag in calls["gh_existing"]
 
-        def gh_release_edit(tag: str, _title: str, _body: str) -> None:
-            calls["gh_edit"].append(tag)
+            def create_release(self, tag: str, *, title: str, notes: str) -> None:
+                del title, notes
+                calls["gh_create"].append(tag)
+
+            def edit_release(self, tag: str, *, title: str, notes: str) -> None:
+                del title, notes
+                calls["gh_edit"].append(tag)
 
         monkeypatch.setattr(_release, "git_push", git_push)
         monkeypatch.setattr(_release, "git_tag_exists", fake_of(_release.git_tag_exists).returning(False))
         monkeypatch.setattr(_release, "git_create_annotated_tag", git_create_annotated_tag)
-        monkeypatch.setattr(_release, "gh_available", fake_of(_release.gh_available).returning(True))
-        monkeypatch.setattr(_release, "gh_release_exists", fake_of(_release.gh_release_exists).returning(False))
-        monkeypatch.setattr(_release, "gh_release_create", gh_release_create)
-        monkeypatch.setattr(_release, "gh_release_edit", gh_release_edit)
+        monkeypatch.setattr(_release, "choose_release_host", fake_of(_release.choose_release_host).returning(_Host()))
 
         return calls
 
@@ -347,11 +353,10 @@ class TestReleaseOrchestrator:
     def test_edits_existing_github_release(
         self,
         mock_release_deps: dict[str, list[Any]],
-        monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
     ) -> None:
         """Edits existing GitHub release instead of creating new one."""
-        monkeypatch.setattr(_release, "gh_release_exists", fake_of(_release.gh_release_exists).returning(True))
+        mock_release_deps["gh_existing"].append("v1.2.3")
 
         result = _release.release(project_dir=tmp_path)
 
@@ -368,7 +373,8 @@ class TestReleaseOrchestrator:
         capsys: CaptureFixture[str],
     ) -> None:
         """Prints message and continues when gh CLI is unavailable."""
-        monkeypatch.setattr(_release, "gh_available", fake_of(_release.gh_available).returning(False))
+        no_gh = choose_release_host("git@github.com:acme/tool.git", GiteaHosts(), gh_on_path=lambda: False)
+        monkeypatch.setattr(_release, "choose_release_host", fake_of(_release.choose_release_host).returning(no_gh))
 
         result = _release.release(project_dir=tmp_path)
 
