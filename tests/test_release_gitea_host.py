@@ -348,7 +348,11 @@ def test_an_upload_that_was_received_gets_no_endless_answer_either(
     limits = RequestLimits(httpx2.Timeout(_FAR_BELOW_THE_DEFAULTS), total=0.5)
     host = GiteaHost(server, GiteaRepository("acme", "tool"), upload_limits=limits)
 
-    assert "got no whole answer" in _refusal(lambda: host.upload_files(_TAG, [_file(tmp_path, "tool", b"x")]))
+    started = time.perf_counter()
+    said = _refusal(lambda: host.upload_files(_TAG, [_file(tmp_path, "tool", b"x")]))
+
+    assert "got no whole answer" in said
+    assert time.perf_counter() - started < _FAR_BELOW_THE_DEFAULTS
     assert stub.files(release) == [("tool", 1)]
 
 
