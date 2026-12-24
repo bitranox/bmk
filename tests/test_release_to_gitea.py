@@ -22,8 +22,10 @@ from git_over_ssh import bare_repository_behind_ssh
 from gitea_stub import TOKEN, GiteaStub, Reply
 from lib_layered_config import ConfigError
 
+import bmk
 from bmk.adapters import cli as cli_mod
 from bmk.adapters.config.loader import NO_DOTENV
+from bmk.adapters.stagerunner import helpers as helpers_package
 from bmk.adapters.stagerunner.helpers import _release
 from bmk.adapters.stagerunner.helpers import _testall_record as record
 from bmk.adapters.stagerunner.nuitka.result import measure
@@ -478,6 +480,58 @@ def test_the_release_stage_takes_no_python_installation_from_the_environment(
 
     assert result.exit_code == 0, result.stderr
     assert len(stub.releases) == 1
+
+
+@pytest.mark.os_agnostic
+def test_a_bmk_in_the_users_own_site_packages_releases_too(
+    project: _Released,
+    stub: GiteaStub,
+    token_file: Path,
+    user_layer_config_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    """``pip install --user bmk``: only the user site leads the interpreter to bmk."""
+    _configure(user_layer_config_file, stub.api_url, token_file)
+    for name in ("PYTHONPATH", "PYTHONUSERBASE", "PYTHONNOUSERSITE"):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("HOME", "APPDATA"):  # where POSIX and where Windows put the user site
+        monkeypatch.setenv(name, str(tmp_path_factory.mktemp("home")))
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    python = _python_outside_any_venv()
+    asked = [python, "-c", "import site; print(site.getusersitepackages())"]
+    user_site = Path(subprocess.run(asked, capture_output=True, text=True, check=True).stdout.strip())
+    assert any(user_site.is_relative_to(tmp_path) for tmp_path in _scratch_folders(tmp_path_factory))
+    installed = [str(Path(bmk.__file__).parents[1]), *(path for path in sys.path if path.endswith("site-packages"))]
+    user_site.mkdir(parents=True)
+    (user_site / "installed.pth").write_text("\n".join(installed), encoding="utf-8")
+    if subprocess.run([python, "-s", "-c", "import bmk"], capture_output=True, check=False).returncode == 0:
+        pytest.skip("bmk is installed in the interpreter itself, so its user site decides nothing")
+
+    done = subprocess.run([python, "-m", "bmk", "release"], capture_output=True, text=True, check=False)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert project.tags() == ["v1.2.3"]
+    assert len(stub.releases) == 1
+
+
+def _python_outside_any_venv() -> str:
+    # A venv's python is a link to the installed one, except on Windows, where it is a launcher.
+    return str(Path(sys.base_prefix) / "python.exe" if os.name == "nt" else Path(sys.executable).resolve())
+
+
+def _scratch_folders(tmp_path_factory: pytest.TempPathFactory) -> list[Path]:
+    base = tmp_path_factory.getbasetemp()
+    return [base, base.resolve()]
+
+
+@pytest.mark.os_agnostic
+def test_no_helper_script_is_named_like_a_module_of_python() -> None:
+    """The release stage finds its own folder first, so a helper of that name would be loaded instead."""
+    helpers = {path.stem for path in Path(helpers_package.__file__).parent.glob("*.py")}
+
+    assert "_release" in helpers
+    assert helpers & {*sys.stdlib_module_names, *sys.builtin_module_names} == set()
 
 
 @pytest.mark.os_agnostic

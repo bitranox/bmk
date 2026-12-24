@@ -257,11 +257,14 @@ def release_argv(ctx: StageContext) -> list[str]:
     """The release helper, in a Python that imports nothing from the project being released.
 
     This process reads the release token, and the stages' environment puts the project's ``src``
-    first on ``PYTHONPATH``. ``-I`` takes no import path from the environment, the current directory
-    or the script's folder; bmk and its libraries come from the environment bmk is installed in.
+    first on ``PYTHONPATH``. ``-E`` ignores that and ``PYTHONHOME``, and a script is started without
+    the current directory on its path: its own folder, bmk's helpers, comes first. What is installed
+    where bmk is stays importable, a project installed there included, and so does the user site,
+    which Python looks up with ``PYTHONUSERBASE`` even under ``-E``.
     """
-    # -I drops PYTHONUTF8 as well, and bmk decodes the output in its own mode.
-    isolated = ["-I", "-X", f"utf8={sys.flags.utf8_mode}"]
+    # Not -I: it also drops the user site, where "pip install --user bmk" puts bmk itself.
+    # -E drops PYTHONUTF8 as well, and bmk decodes the output in its own mode.
+    isolated = ["-E", "-X", f"utf8={sys.flags.utf8_mode}"]
     # The release runs in a subprocess, which reads no bmk configuration of its own. The section
     # names addresses and token files; no token is in it.
     configured = ctx.gitea.servers or ctx.gitea.problems

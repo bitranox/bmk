@@ -55,7 +55,7 @@ def test_bump_argv_carries_the_wire_string_not_the_member(tmp_path: Path, part: 
 def test_release_argv_forwards_args(tmp_path: Path) -> None:
     argv = tools.release_argv(_ctx(tmp_path, args=("--remote", "origin")))
     helper = next(place for place, arg in enumerate(argv) if arg.endswith("_release.py"))
-    assert "-I" in argv[1:helper]
+    assert "-E" in argv[1:helper]
     assert argv[helper + 1 :] == ["--project-dir", str(tmp_path), "--remote", "origin"]
 
 
