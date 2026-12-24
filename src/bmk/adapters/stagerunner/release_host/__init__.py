@@ -9,6 +9,7 @@ package holds behind one port:
 * :mod:`.settings` - bmk's ``[gitea]`` configuration section.
 * :mod:`.github` - the adapter over the ``gh`` CLI.
 * :mod:`.gitea` - the adapter over Gitea's REST API.
+* :mod:`.deadline` - the bound on a whole request.
 * :mod:`.choose` - the adapter for a remote, or why there is none.
 """
 

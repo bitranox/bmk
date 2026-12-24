@@ -148,7 +148,8 @@ cooldown = "7 days"
 # A port in the URL is not part of the name, and case is ignored.
 #
 # Without a table the tag is still pushed and one line says that no entry was made; a
-# project that attaches executables is refused before anything is pushed.
+# project that attaches executables is refused before anything is pushed. With a table that
+# cannot be used (a refused value, a missing token file) every project is refused.
 #
 # The table says where a token is sent, so put it in your user or host config. A value from
 # a .env file (a project can bring one, --env-file included) is refused, and an unknown key too.
@@ -156,7 +157,8 @@ cooldown = "7 days"
 # [gitea."git.example.com"]
 # api_url = "https://git.example.com/api/v1"  # the API's address; redirects are not followed
 # token_file = "~/.credentials/gitea-token"   # an access token that may write to the repository,
-#                                          # one line. Only the PATH lives here
+#                                          # one line. Only the PATH lives here: absolute or
+#                                          # starting with ~, in a folder that exists
 
 # ==============================================================================
 # What bmk reads from YOUR pyproject.toml

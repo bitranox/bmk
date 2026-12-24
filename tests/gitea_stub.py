@@ -20,7 +20,7 @@ from urllib.parse import unquote
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
-__all__ = ["TOKEN", "GiteaStub", "Reply", "Seen"]
+__all__ = ["TOKEN", "GiteaStub", "Reply", "Seen", "Trickle"]
 
 TOKEN = "0123456789abcdef0123456789abcdef01234567"
 _PIECE = 64 * 1024
@@ -41,6 +41,13 @@ class Reply:
 
 
 @dataclass(frozen=True)
+class Trickle:
+    """An answer that never ends: one byte now and then, in its ``headers`` or in its ``body``."""
+
+    where: str
+
+
+@dataclass(frozen=True)
 class Seen:
     """One request: its method, path, authorization header and (small) body."""
 
@@ -56,7 +63,12 @@ class GiteaStub:
     def __init__(self) -> None:
         self.seen: list[Seen] = []
         self.releases: dict[int, dict[str, Any]] = {}
-        self.replies: dict[tuple[str, str], Reply] = {}
+        self.replies: dict[tuple[str, str], Reply | Trickle] = {}
+        self.closing = threading.Event()
+        #: An upload's body is read only once this is set, when a test puts an event here.
+        self.hold_upload: threading.Event | None = None
+        self.upload_ended = threading.Event()
+        self.uploaded_bytes = 0
         self._next = 100
         self._server = _Server(self)
         self._thread = threading.Thread(target=self._server.serve_forever, args=(0.01,), daemon=True)
@@ -67,8 +79,11 @@ class GiteaStub:
 
     def __exit__(self, *_exc: object) -> None:
         for reply in self.replies.values():
-            if reply.after is not None:
+            if isinstance(reply, Reply) and reply.after is not None:
                 reply.after.set()
+        self.closing.set()
+        if self.hold_upload is not None:
+            self.hold_upload.set()
         self._server.shutdown()
         self._server.server_close()
         self._thread.join()
@@ -77,7 +92,7 @@ class GiteaStub:
     def api_url(self) -> str:
         return f"http://127.0.0.1:{self._server.server_address[1]}/api/v1"
 
-    def reply(self, method: str, path_end: str, reply: Reply) -> None:
+    def reply(self, method: str, path_end: str, reply: Reply | Trickle) -> None:
         """Answer requests whose method matches and whose path ends in ``path_end`` with ``reply``."""
         self.replies[method, path_end] = reply
 
@@ -97,7 +112,7 @@ class GiteaStub:
         """Every request as ``METHOD path``, below the repository."""
         return [f"{s.method} {s.path.removeprefix('/api/v1/repos/acme/tool')}" for s in self.seen]
 
-    def answer(self, seen: Seen, uploaded: tuple[str, int] | None) -> Reply:
+    def answer(self, seen: Seen, uploaded: tuple[str, int] | None) -> Reply | Trickle:
         for (method, path_end), reply in self.replies.items():
             if seen.method == method and seen.path.endswith(path_end):
                 return reply
@@ -162,9 +177,15 @@ class _Handler(BaseHTTPRequestHandler):
     def _serve(self) -> None:
         stub = cast("_Server", self.server).stub
         body, length = self._read_body()
+        if length < int(self.headers.get("Content-Length", "0")):
+            self.close_connection = True
+            return  # the client went away in the middle of it
         seen = Seen(self.command, self.path, self.headers.get("Authorization", ""), body)
         stub.seen.append(seen)
         reply = stub.answer(seen, _uploaded(self.headers.get("Content-Type", ""), body, length))
+        if isinstance(reply, Trickle):
+            self._trickle(reply)
+            return
         if reply.after is not None:
             reply.after.wait()
         if reply.status != 0:
@@ -181,17 +202,37 @@ class _Handler(BaseHTTPRequestHandler):
         except OSError:
             return  # the client gave up waiting, which is what a late answer tests
 
+    def _trickle(self, reply: Trickle) -> None:
+        self.close_connection = True
+        start = b"HTTP/1.1 200 OK\r\n" + (
+            b"X-Slow: " if reply.where == "headers" else b"Content-Length: 1000000\r\n\r\n"
+        )
+        try:
+            self.wfile.write(start)
+            while not cast("_Server", self.server).stub.closing.wait(0.02):
+                self.wfile.write(b" ")
+        except OSError:
+            return  # the client gave up
+
     def _read_body(self) -> tuple[bytes, int]:
+        """The start of the body, and how many bytes of it arrived."""
+        stub = cast("_Server", self.server).stub
         length = left = int(self.headers.get("Content-Length", "0"))
+        uploading = self.path.endswith("/assets")
+        if uploading and stub.hold_upload is not None:
+            stub.hold_upload.wait()
         kept = b""
-        while left:
-            piece = self.rfile.read(min(_PIECE, left))
-            if not piece:
-                break
-            left -= len(piece)
-            if len(kept) < _KEPT:
-                kept += piece
-        return kept, length
+        try:
+            while left and (piece := self.rfile.read(min(_PIECE, left))):
+                left -= len(piece)
+                if len(kept) < _KEPT:
+                    kept += piece
+        except OSError:
+            pass  # the client reset the connection
+        if uploading:
+            stub.uploaded_bytes = length - left
+            stub.upload_ended.set()
+        return kept, length - left
 
     def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
         """Keep the test output free of access lines."""

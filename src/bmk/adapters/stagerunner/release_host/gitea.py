@@ -9,10 +9,15 @@ Endpoints (Gitea's own API description, ``<server>/api/swagger``), below ``/repo
 * ``DELETE /releases/{id}/assets/{attachment_id}`` - 204.
 
 The token goes into the ``Authorization`` header of requests to the configured address and nowhere
-else: a redirect is reported, never followed (a renamed repository answers one), and the token is
-cut out of any server text an error quotes.
+else: a redirect is reported, never followed (a renamed repository answers one), the token is cut
+out of any server text an error quotes, and a request to a plain ``http://`` address uses no proxy,
+which would read the header. Over ``https://`` a proxy only relays the encrypted connection, so the
+proxy and CA variables of the environment count as for every other program.
+
+The library limits each step of a request; :mod:`.deadline` limits the whole.
 
 Contents:
+    * :class:`RequestLimits` - how long a request may take.
     * :func:`read_token` - the token file's one line, or why it cannot be used.
     * :class:`GiteaHost` - the :class:`~.port.ReleaseHost` over the API.
 """
@@ -26,21 +31,45 @@ from urllib.parse import quote
 import httpx2
 from pydantic import BaseModel, BeforeValidator, ConfigDict, SecretStr, ValidationError
 
+from .deadline import GivenUpError, WatchedFile, finish_in_time
 from .port import ReleaseHostError
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
     from pathlib import Path
-    from typing import Any
 
+    from .deadline import Progress
     from .settings import GiteaServer
 
-__all__ = ["REQUEST_TIMEOUT", "UPLOAD_TIMEOUT", "GiteaHost", "GiteaRepository", "TokenFileError", "read_token"]
+__all__ = [
+    "REQUEST_LIMITS",
+    "UPLOAD_LIMITS",
+    "GiteaHost",
+    "GiteaRepository",
+    "RequestLimits",
+    "TokenFileError",
+    "read_token",
+]
 
-#: Each step of a request (connect, one write, one read) may take this long.
-REQUEST_TIMEOUT = httpx2.Timeout(30.0, connect=10.0)
-#: Gitea answers an upload only after it stored the whole file, so that one read may take longer.
-UPLOAD_TIMEOUT = httpx2.Timeout(60.0, connect=10.0, read=600.0)
+
+class RequestLimits(NamedTuple):
+    """How long a request may take.
+
+    Attributes:
+        step: The limit of each step: connect, one write, one read.
+        total: The seconds until the whole answer is there, counted from the start of the request
+            and again from each piece of an uploaded file. So the size of a file and the speed of
+            the line do not count, while a server that answers slowly gets this long and no more.
+    """
+
+    step: httpx2.Timeout
+    total: float
+
+
+REQUEST_LIMITS = RequestLimits(httpx2.Timeout(30.0, connect=10.0), total=60.0)
+#: Gitea answers an upload only after it stored the whole file, so that one read may take 10
+#: minutes. The total leaves room for sending the last 64 KiB piece on a slow line before it.
+UPLOAD_LIMITS = RequestLimits(httpx2.Timeout(60.0, connect=10.0, read=600.0), total=900.0)
 _MAX_ANSWER_BYTES = 4 * 1024 * 1024
 _MAX_TOKEN_FILE_BYTES = 4096
 _MAX_QUOTED = 300
@@ -116,14 +145,26 @@ class _Answer(NamedTuple):
     message: str
 
 
+class _Request(NamedTuple):
+    """One request; ``file`` is uploaded as the multipart field ``attachment``."""
+
+    method: str
+    url: str
+    json: Mapping[str, str] | None = None
+    file: Path | None = None
+
+    def __str__(self) -> str:
+        return f"{self.method} {self.url}"
+
+
 class GiteaHost:
     """Release entries of one repository on a Gitea server.
 
     Args:
         server: The configured API address and token file.
         repository: The repository to publish on.
-        timeout: The limits of every request but an upload.
-        upload_timeout: The limits of an upload.
+        limits: How long every request but an upload may take.
+        upload_limits: How long an upload may take.
     """
 
     def __init__(
@@ -131,18 +172,28 @@ class GiteaHost:
         server: GiteaServer,
         repository: GiteaRepository,
         *,
-        timeout: httpx2.Timeout = REQUEST_TIMEOUT,
-        upload_timeout: httpx2.Timeout = UPLOAD_TIMEOUT,
+        limits: RequestLimits = REQUEST_LIMITS,
+        upload_limits: RequestLimits = UPLOAD_LIMITS,
     ) -> None:
         self._server = server
         self._releases = f"/repos/{quote(repository.owner, safe='')}/{quote(repository.name, safe='')}/releases"
-        self._timeout = timeout
-        self._upload_timeout = upload_timeout
+        self._limits = limits
+        self._upload_limits = upload_limits
 
     @property
     def label(self) -> str:
         """``Gitea``."""
         return "Gitea"
+
+    def check_usable(self) -> None:
+        """Find out, without asking the server, whether requests can be sent at all.
+
+        Raises:
+            ReleaseHostError: The token file cannot be used, or the environment's proxy or CA
+                settings allow no client.
+        """
+        read_token(self._server.token_file)
+        self._client(self._limits).close()
 
     def release_exists(self, tag: str) -> bool:
         """Whether the repository has a release entry for ``tag``; a bare tag is none.
@@ -191,16 +242,12 @@ class GiteaHost:
                         self._expect(answer, _NO_CONTENT)
 
     def _attach(self, release: _Release, file: Path) -> None:
-        path = f"{self._releases}/{release.id}/assets"
         try:
-            with file.open("rb") as stream:
-                # httpx2 reads the multipart file in 64 KiB pieces, so memory stays flat.
-                files = {"attachment": (file.name, stream, "application/octet-stream")}
-                answer = self._send("POST", path, files=files, timeout=self._upload_timeout)
+            size = file.stat().st_size
         except OSError as exc:
             raise ReleaseHostError(f"{file} cannot be read ({exc.strerror})") from None
+        answer = self._send("POST", f"{self._releases}/{release.id}/assets", file=file)
         attached = self._parse(self._expect(answer, _CREATED), _Asset)
-        size = file.stat().st_size
         if attached.size != size:
             raise ReleaseHostError(f"{answer.request} stored {attached.size} of the {size} bytes of {file.name}")
 
@@ -214,34 +261,61 @@ class GiteaHost:
             raise ReleaseHostError(f"{self._server.api_url} has no release entry for {tag}")
         return release
 
-    def _send(self, method: str, path: str, *, timeout: httpx2.Timeout | None = None, **body: Any) -> _Answer:
-        """Send one request and read its answer, at most :data:`_MAX_ANSWER_BYTES` of it."""
-        url = f"{self._server.api_url}{path}"
-        request = f"{method} {url}"
+    def _send(
+        self, method: str, path: str, *, json: Mapping[str, str] | None = None, file: Path | None = None
+    ) -> _Answer:
+        """Send one request and read its answer within the limits."""
+        request = _Request(method, f"{self._server.api_url}{path}", json=json, file=file)
+        limits = self._limits if file is None else self._upload_limits
+        try:
+            return finish_in_time(lambda progress: self._exchange(request, limits, progress), total=limits.total)
+        except GivenUpError:
+            raise ReleaseHostError(f"{request} got no whole answer within {limits.total:g} seconds") from None
+
+    def _client(self, limits: RequestLimits) -> httpx2.Client:
+        """An HTTP client that follows no redirect, and uses no proxy for a plain http address.
+
+        Raises:
+            ReleaseHostError: The environment's proxy or CA settings allow none.
+        """
+        secure = httpx2.URL(self._server.api_url).scheme == "https"
+        try:
+            return httpx2.Client(timeout=limits.step, follow_redirects=False, trust_env=secure)
+        except ImportError:
+            reason = "a SOCKS proxy is not supported"
+        except OSError as exc:
+            reason = f"the CA certificates of SSL_CERT_FILE or SSL_CERT_DIR cannot be used ({exc.strerror})"
+        except (ValueError, httpx2.InvalidURL):
+            reason = "a proxy variable holds no usable http:// or https:// address"
+        # Raised out here so that the library's error, which quotes the proxy's password, is not kept.
+        raise ReleaseHostError(
+            f"no HTTPS client can be made for {self._server.api_url}: {reason}; "
+            "check HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, SSL_CERT_FILE and SSL_CERT_DIR"
+        )
+
+    def _exchange(self, request: _Request, limits: RequestLimits, progress: Progress) -> _Answer:
+        """Send ``request`` and read its answer; every way it can fail but being given up is a ReleaseHostError."""
         token = read_token(self._server.token_file)
         headers = {"Authorization": f"token {token.get_secret_value()}", "Accept": "application/json"}
-        limits = self._timeout if timeout is None else timeout
+        client = self._client(limits)
         try:
-            with (
-                httpx2.Client(timeout=limits, follow_redirects=False) as client,
-                client.stream(method, url, headers=headers, **body) as response,
-            ):
-                content = bytearray()
-                for piece in response.iter_bytes():
-                    content += piece
-                    if len(content) > _MAX_ANSWER_BYTES:
-                        raise ReleaseHostError(f"{request} answered more than {_MAX_ANSWER_BYTES} bytes")
-                return _Answer(
-                    request,
-                    response.status_code,
-                    bytes(content),
-                    location=_quoted(response.headers.get("location", ""), token),
-                    message=_quoted(_server_message(bytes(content)), token),
-                )
+            with client:
+                if request.file is None:
+                    with client.stream(request.method, request.url, headers=headers, json=request.json) as response:
+                        return _read_answer(response, request, token, progress)
+                with WatchedFile(request.file, progress) as file:
+                    # httpx2 reads the multipart file in 64 KiB pieces, so memory stays flat.
+                    files = {"attachment": (request.file.name, file, "application/octet-stream")}
+                    with client.stream(request.method, request.url, headers=headers, files=files) as response:
+                        return _read_answer(response, request, token, progress)
         except httpx2.TimeoutException:
             raise ReleaseHostError(f"{request} got no answer in time") from None
         except httpx2.RequestError as exc:
             raise ReleaseHostError(f"{request} failed: {_quoted(str(exc), token) or type(exc).__name__}") from None
+        except OSError as exc:  # the library reports its own as RequestError, so this is the file
+            raise ReleaseHostError(f"{request.file} cannot be read ({exc.strerror})") from None
+        except (httpx2.InvalidURL, httpx2.StreamError, ValueError) as exc:
+            raise ReleaseHostError(f"{request} failed: {type(exc).__name__}") from None
 
     def _expect(self, answer: _Answer, status: int) -> _Answer:
         """``answer`` when it has ``status``; else the error that says what came instead."""
@@ -269,6 +343,23 @@ class _ErrorBody(BaseModel):
     message: str = ""
 
 
+def _read_answer(response: httpx2.Response, request: _Request, token: SecretStr, progress: Progress) -> _Answer:
+    """The answer read whole, at most :data:`_MAX_ANSWER_BYTES` of it."""
+    content = bytearray()
+    for piece in response.iter_bytes():
+        progress.stop_if_given_up()
+        content += piece
+        if len(content) > _MAX_ANSWER_BYTES:
+            raise ReleaseHostError(f"{request} answered more than {_MAX_ANSWER_BYTES} bytes")
+    return _Answer(
+        str(request),
+        response.status_code,
+        bytes(content),
+        location=_quoted(response.headers.get("location", ""), token),
+        message=_quoted(_server_message(bytes(content)), token),
+    )
+
+
 def _server_message(body: bytes) -> str:
     """The ``message`` of Gitea's error answer; empty when the body holds none."""
     try:
@@ -284,7 +375,9 @@ def _quoted(text: str, token: SecretStr) -> str:
         >>> _quoted("bad token abc\\nretry", SecretStr("abc"))
         'bad token *** retry'
     """
+    secret = token.get_secret_value()
     # Cut out before the text is shortened: a token split by the cut would no longer be found.
-    clean = text.replace(token.get_secret_value(), "***")
+    # A redirect's address may carry it percent-encoded.
+    clean = text.replace(secret, "***").replace(quote(secret, safe=""), "***")
     clean = " ".join("".join(char if char.isprintable() else " " for char in clean).split())
     return clean.encode("ascii", "backslashreplace").decode("ascii")[:_MAX_QUOTED]

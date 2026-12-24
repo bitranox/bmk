@@ -232,13 +232,14 @@ def _release_assets(
 
     Raises:
         RefusalError: test-all has not passed on this content, the staged executables are not
-            this commit's, or the project attaches executables and no release entry can be made.
+            this commit's, the project attaches executables and no release entry can be made, or
+            the host's ``[gitea]`` entry cannot be used.
     """
     untested = untested_content(project_dir)
     if untested is not None:
         raise RefusalError(untested)
     staged = read_staged(project_dir, version=version)
-    if staged is not None and isinstance(host, NoReleaseHost):
+    if isinstance(host, NoReleaseHost) and host.stops_release(with_executables=staged is not None):
         raise RefusalError(host.refusal)
     return staged
 
@@ -366,6 +367,14 @@ def _remote_option() -> argparse.ArgumentParser:
     return parser
 
 
+def _gitea_hosts(text: str) -> GiteaHosts:
+    try:
+        return GiteaHosts.model_validate_json(text)
+    except ValueError:
+        # argparse would quote the whole value for a plain ValueError.
+        raise argparse.ArgumentTypeError("not the [gitea] section as the release stage writes it") from None
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Create git tags and release entries", parents=[_remote_option()])
     parser.add_argument(
@@ -376,7 +385,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--gitea-hosts",
-        type=GiteaHosts.model_validate_json,
+        type=_gitea_hosts,
         default=_NO_GITEA,
         help="bmk's [gitea] section as JSON (the release stage passes it)",
     )

@@ -16,6 +16,10 @@ from lib_layered_config import ValidationError as _LibValidationError
 
 from bmk import __init__conf__
 
+#: A ``dotenv_path`` that loads no ``.env`` at all: an explicit path replaces the search, and one
+#: that does not exist loads nothing. It lies in bmk's own package, where no project can create it.
+NO_DOTENV = str(Path(__file__).with_name("no-dotenv"))
+
 
 class ConfigLoaderProtocol(Protocol):
     """Protocol for config loader with cache_clear method."""

@@ -8,20 +8,25 @@ registry, which a project ``[tool.bmk.pipelines]`` overlay (in pyproject.toml or
 
 from __future__ import annotations
 
+import logging
 import os
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 import rich_click as click
 
+from bmk.adapters.config.loader import NO_DOTENV
 from bmk.adapters.stagerunner.output_format_env import read_tool_output_format
 from bmk.domain.enums import ToolOutputFormat, VenvProvisioning
 
 from .. import safe_console
+from ..config_load import load_config, report_load_failure
 from ..context import CLIContext
 from ..exit_codes import ExitCode
 from ..typed_click import get_current_context
 
 if TYPE_CHECKING:
+    from collections.abc import Generator
     from pathlib import Path
 
     from bmk.adapters.stagerunner.release_host.settings import GiteaHosts
@@ -73,7 +78,7 @@ def run_command(
     settings = _configured_bmk_settings()
     windows = _configured_windows()
     nuitka = _configured_section("nuitka")
-    gitea = _configured_gitea()
+    gitea = configured_gitea()
 
     stages = resolve_python_pipeline(cwd, command_prefix)
     if stages is None:
@@ -163,10 +168,10 @@ def _configured_windows() -> WindowsConfig:
     return parse_windows_config(obj.config.get("windows", default={}))
 
 
-def _configured_gitea() -> GiteaHosts:
-    """The ``[gitea]`` section the running CLI loaded, with the layer each value came from checked.
+def configured_gitea() -> GiteaHosts:
+    """The ``[gitea]`` section of the running CLI, read without the ``.env`` a project may bring.
 
-    A value a project's ``.env`` could have written makes its entry unusable (see
+    A value the ``.env`` changed makes its entry unusable (see
     :mod:`bmk.adapters.stagerunner.release_host.settings`). Problems travel inside the result, so
     only a release to that host stops. Outside the CLI there is no section.
     """
@@ -180,13 +185,26 @@ def _configured_gitea() -> GiteaHosts:
     obj = ctx.find_root().obj if ctx is not None else None
     if not isinstance(obj, CLIContext):
         return GiteaHosts()
-    config = obj.config
+    if SECTION not in obj.config:
+        return GiteaHosts()  # the usual case, not worth a second load of the configuration
+    with _silent_config_library():
+        own = load_config(obj.services, profile=obj.profile, env_file=NO_DOTENV, set_overrides=obj.set_overrides)
+    if own.error is not None:
+        report_load_failure(own.error, show_traceback=obj.traceback)
+        get_current_context().exit(ExitCode.CONFIG_ERROR)
+    return parse_gitea_hosts(obj.config.get(SECTION), without_dotenv=own.config.get(SECTION, default={}))
 
-    def layer_of(key: str) -> str | None:
-        origin = config.origin(key)
-        return None if origin is None else origin["layer"]
 
-    return parse_gitea_hosts(config.get(SECTION, default={}), layer_of=layer_of)
+@contextmanager
+def _silent_config_library() -> Generator[None]:
+    """Keep a second load of the same files off the console: the first one has said it all."""
+    logger = logging.getLogger("lib_layered_config")
+    before = logger.disabled
+    logger.disabled = True
+    try:
+        yield
+    finally:
+        logger.disabled = before
 
 
 def _configured_section(name: str) -> object:
@@ -214,4 +232,4 @@ def resolve_output_format(*, human: bool) -> ToolOutputFormat:
     return read_tool_output_format()
 
 
-__all__ = ["resolve_output_format", "run_command"]
+__all__ = ["configured_gitea", "resolve_output_format", "run_command"]

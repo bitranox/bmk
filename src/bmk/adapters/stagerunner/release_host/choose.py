@@ -18,8 +18,9 @@ import subprocess
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from .gitea import GiteaHost, GiteaRepository, TokenFileError, read_token
+from .gitea import GiteaHost, GiteaRepository
 from .github import GitHubHost, gh_available
+from .port import ReleaseHostError
 from .remote_url import parse_remote_url
 from .settings import SECTION
 
@@ -36,8 +37,11 @@ __all__ = ["NO_ENTRY", "NoReleaseHost", "choose_release_host", "is_github", "rem
 #: The stage that runs the release shows its output only on failure; it repeats a line starting so.
 NO_ENTRY = "[release] no release entry was made: "
 
-#: ssh.github.com is GitHub's ssh service on port 443.
-_GITHUB_HOSTS = frozenset({"github.com", "ssh.github.com"})
+_GITHUB = "github.com"
+#: GitHub's ssh service on port 443; the name serves nothing else.
+_GITHUB_SSH = "ssh.github.com"
+#: A remote name for a URL given in place of one, set for a single git call and never written.
+_URL_REMOTE = "bmk-release-url"
 _REPOSITORY_NAME = re.compile(r"(?!\.{1,2}\Z)[A-Za-z0-9._-]+")
 _ALIAS = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 _SSH_TIMEOUT_SECONDS = 10
@@ -48,12 +52,31 @@ class NoReleaseHost:
     """No release entry can be made for a remote.
 
     Attributes:
-        line: What a release without executables prints instead, whole.
-        refusal: Why a release with executables is refused.
+        line: What a release that goes on without an entry prints instead, whole.
+        refusal: Why a release is refused.
+        unusable: The host has a ``[gitea]`` entry and it cannot be used. Then every release to
+            it is refused; without an entry only one that attaches executables is.
     """
 
     line: str
     refusal: str
+    unusable: bool = False
+
+    def stops_release(self, *, with_executables: bool) -> bool:
+        """Whether the release must be refused before anything is pushed.
+
+        Example:
+            >>> NoReleaseHost("line", "refusal").stops_release(with_executables=False)
+            False
+            >>> NoReleaseHost("line", "refusal", unusable=True).stops_release(with_executables=False)
+            True
+        """
+        return self.unusable or with_executables
+
+
+def _unusable(host: str, reason: str) -> NoReleaseHost:
+    refusal = f"bmk's [{SECTION}] entry for {host} cannot be used: {reason}"
+    return NoReleaseHost(line=f"{NO_ENTRY}{reason}", refusal=refusal, unusable=True)
 
 
 def _no_entry(reason: str) -> NoReleaseHost:
@@ -70,25 +93,51 @@ _NO_GH = NoReleaseHost(
 
 
 def remote_push_url(project_dir: Path, remote: str) -> str:
-    """The URL ``remote`` pushes to; ``remote`` itself when git knows no remote of that name.
+    """The URL ``git push remote`` connects to, the first one when the remote has several.
 
-    ``git push`` takes a URL in place of a name, and so does ``--remote``.
+    ``git push`` takes a URL in place of a name, and so does ``--remote``. git rewrites both by its
+    ``insteadOf`` and ``pushInsteadOf`` settings, so git is asked about a URL too: as the address
+    of a remote that exists for the one call. Only the listing answers for such a remote;
+    ``get-url`` knows just the ones in the repository's own configuration.
     """
+    url = _git_line(project_dir, "remote", "get-url", "--push", remote)
+    if url is not None:
+        return url
+    listing = _git_output(project_dir, "-c", f"remote.{_URL_REMOTE}.url={remote}", "remote", "-v") or ""
+    pushed = [line.removesuffix(" (push)") for line in listing.splitlines() if line.endswith(" (push)")]
+    urls = {name: url for name, _tab, url in (line.partition("\t") for line in reversed(pushed))}
+    # A remote of that name outside the repository's configuration, such as in the user's.
+    return urls.get(remote) or urls.get(_URL_REMOTE) or remote
+
+
+def _git_line(project_dir: Path, *args: str) -> str | None:
+    lines = (_git_output(project_dir, *args) or "").splitlines()
+    return lines[0].strip() if lines else None
+
+
+def _git_output(project_dir: Path, *args: str) -> str | None:
+    """What git prints, or None when it cannot answer."""
     try:
         done = subprocess.run(  # noqa: S603
-            ["git", "remote", "get-url", "--push", remote],  # noqa: S607
+            ["git", *args],  # noqa: S607
             cwd=str(project_dir),
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
     except OSError:
-        return remote
-    return done.stdout.strip() if done.returncode == 0 else remote
+        return None
+    return done.stdout if done.returncode == 0 else None
 
 
-def ssh_host_name(alias: str) -> str:
-    """The host name ssh connects to for ``alias``, from ``ssh -G``; ``alias`` when ssh cannot tell."""
+def ssh_host_name(alias: str, *, timeout: float = _SSH_TIMEOUT_SECONDS) -> str:
+    """The host name ssh connects to for ``alias``, from ``ssh -G``; ``alias`` when ssh cannot tell.
+
+    Args:
+        alias: The host as the URL writes it.
+        timeout: The seconds ssh may take; a ``Match exec`` in its configuration runs programs.
+    """
     try:
         done = subprocess.run(  # noqa: S603
             ["ssh", "-G", alias],  # noqa: S607
@@ -96,7 +145,7 @@ def ssh_host_name(alias: str) -> str:
             capture_output=True,
             text=True,
             check=False,
-            timeout=_SSH_TIMEOUT_SECONDS,
+            timeout=timeout,
         )
     except (OSError, subprocess.TimeoutExpired):
         return alias
@@ -107,6 +156,11 @@ def ssh_host_name(alias: str) -> str:
 def is_github(url: str, *, resolve_alias: Callable[[str], str] = ssh_host_name) -> bool:
     """Whether a remote URL is on github.com, directly or through an ssh alias.
 
+    gh reads the repository from the remote's URL itself, so this counts every form gh takes for
+    github.com: ``www.github.com``, the ``git``, ``git+ssh``, ``git+https``, ``ftp(s)`` and
+    ``file`` schemes, a port, and ``ssh.github.com`` over ssh only. A trailing dot is another
+    host to gh, which then finds no repository.
+
     Args:
         url: The remote's URL.
         resolve_alias: The host name behind an ssh alias.
@@ -116,6 +170,8 @@ def is_github(url: str, *, resolve_alias: Callable[[str], str] = ssh_host_name) 
         True
         >>> is_github("work:acme/tool.git", resolve_alias=lambda alias: "github.com")
         True
+        >>> is_github("https://www.github.com/acme/tool.git")
+        True
         >>> is_github("https://git.example.com/acme/tool.git")
         False
     """
@@ -123,13 +179,19 @@ def is_github(url: str, *, resolve_alias: Callable[[str], str] = ssh_host_name) 
     return remote is not None and _on_github(remote, resolve_alias)
 
 
+def _names_github(host: str, *, over_ssh: bool) -> bool:
+    return host.removeprefix("www.") == _GITHUB or (over_ssh and host == _GITHUB_SSH)
+
+
 def _on_github(remote: RemoteUrl, resolve_alias: Callable[[str], str]) -> bool:
-    if remote.host in _GITHUB_HOSTS:
+    if _names_github(remote.host, over_ssh=remote.over_ssh):
         return True
     # _ALIAS also keeps a name starting with a dash from reaching ssh as an option.
     # ssh matches its aliases by case, so it gets the name as the URL writes it.
     alias = remote.authority
-    return remote.over_ssh and _ALIAS.fullmatch(alias) is not None and resolve_alias(alias) in _GITHUB_HOSTS
+    if not remote.over_ssh or _ALIAS.fullmatch(alias) is None:
+        return False
+    return _names_github(resolve_alias(alias), over_ssh=True)
 
 
 def choose_release_host(
@@ -148,8 +210,9 @@ def choose_release_host(
         resolve_alias: The host name behind an ssh alias.
 
     Returns:
-        The adapter, or why there is none: gh is missing, the host has no usable ``[gitea]``
-        entry, its token file cannot be read, or the URL names no repository.
+        The adapter, or why there is none: gh is missing, the host has no ``[gitea]`` entry, or it
+        has one that cannot be used (a refused value, a token file that cannot be read, proxy or CA
+        settings that allow no client, a URL that names no repository).
     """
     remote = parse_remote_url(url)
     if remote is None:
@@ -158,10 +221,13 @@ def choose_release_host(
     problems = gitea.problems.get(remote.host, ())
     # A host with an entry is what the entry says, so only one without is worth asking ssh about.
     configured = server is not None or bool(problems)
-    if remote.host in _GITHUB_HOSTS or (not configured and _on_github(remote, resolve_alias)):
+    direct = _names_github(remote.host, over_ssh=remote.over_ssh)
+    if direct or (not configured and _on_github(remote, resolve_alias)):
         return GitHubHost() if gh_on_path() else _NO_GH
+    if problems:
+        return _unusable(remote.host, "; ".join(problems))
     if server is None:
-        return _no_entry("; ".join(problems or gitea.section_problems) or _missing_entry(remote.host))
+        return _no_entry("; ".join(gitea.section_problems) or _missing_entry(remote.host))
     return _gitea_host(remote, server)
 
 
@@ -175,12 +241,13 @@ def _missing_entry(host: str) -> str:
 def _gitea_host(remote: RemoteUrl, server: GiteaServer) -> ReleaseHost | NoReleaseHost:
     repository = _repository(remote, server)
     if repository is None:
-        return _no_entry(f"the remote's URL on {remote.host} does not end in one owner and one repository name")
+        return _unusable(remote.host, "the remote's URL does not end in one owner and one repository name")
+    host = GiteaHost(server, repository)
     try:
-        read_token(server.token_file)
-    except TokenFileError as exc:
-        return _no_entry(str(exc))
-    return GiteaHost(server, repository)
+        host.check_usable()
+    except ReleaseHostError as exc:
+        return _unusable(remote.host, str(exc))
+    return host
 
 
 def _repository(remote: RemoteUrl, server: GiteaServer) -> GiteaRepository | None:

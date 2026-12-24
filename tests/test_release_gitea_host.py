@@ -11,13 +11,14 @@ from typing import TYPE_CHECKING
 
 import httpx2
 import pytest
-from gitea_stub import TOKEN, GiteaStub, Reply
+from gitea_stub import TOKEN, GiteaStub, Reply, Trickle
 
 from bmk.adapters.stagerunner.release_host.gitea import (
-    REQUEST_TIMEOUT,
-    UPLOAD_TIMEOUT,
+    REQUEST_LIMITS,
+    UPLOAD_LIMITS,
     GiteaHost,
     GiteaRepository,
+    RequestLimits,
     TokenFileError,
     read_token,
 )
@@ -35,10 +36,22 @@ _TAG = "v1.2.3"
 _FAR_BELOW_THE_DEFAULTS = 15.0
 
 
-@pytest.fixture
-def stub(monkeypatch: pytest.MonkeyPatch) -> Iterator[GiteaStub]:
-    for name in ("HTTP_PROXY", "ALL_PROXY", "http_proxy", "all_proxy"):
+def _step_limit(read: float) -> RequestLimits:
+    return RequestLimits(httpx2.Timeout(10.0, read=read), total=60.0)
+
+
+_CLIENT_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR")
+
+
+@pytest.fixture(autouse=True)
+def no_client_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in _CLIENT_VARIABLES:
         monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+
+
+@pytest.fixture
+def stub() -> Iterator[GiteaStub]:
     with GiteaStub() as server:
         yield server
 
@@ -280,7 +293,7 @@ def test_a_server_that_answers_after_the_timeout_is_an_error(stub: GiteaStub, to
     released = threading.Event()
     stub.reply("GET", _TAG, Reply(200, b'{"id": 1}', after=released))
     server = GiteaServer(api_url=stub.api_url, token_file=token_file)
-    host = GiteaHost(server, GiteaRepository("acme", "tool"), timeout=httpx2.Timeout(10.0, read=0.2))
+    host = GiteaHost(server, GiteaRepository("acme", "tool"), limits=_step_limit(0.2))
 
     started = time.perf_counter()
     said = _refusal(lambda: host.release_exists(_TAG))
@@ -294,7 +307,7 @@ def test_an_upload_has_its_own_timeout(stub: GiteaStub, token_file: Path, tmp_pa
     stub.add_release(_TAG)
     stub.reply("POST", "/assets", Reply(201, b"{}", after=threading.Event()))
     server = GiteaServer(api_url=stub.api_url, token_file=token_file)
-    host = GiteaHost(server, GiteaRepository("acme", "tool"), upload_timeout=httpx2.Timeout(10.0, read=0.2))
+    host = GiteaHost(server, GiteaRepository("acme", "tool"), upload_limits=_step_limit(0.2))
 
     started = time.perf_counter()
     said = _refusal(lambda: host.upload_files(_TAG, [_file(tmp_path, "tool", b"x")]))
@@ -303,9 +316,58 @@ def test_an_upload_has_its_own_timeout(stub: GiteaStub, token_file: Path, tmp_pa
     assert time.perf_counter() - started < _FAR_BELOW_THE_DEFAULTS
 
 
-@pytest.mark.parametrize("limits", [REQUEST_TIMEOUT, UPLOAD_TIMEOUT])
-def test_no_step_of_a_request_may_take_forever_by_default(limits: httpx2.Timeout) -> None:
-    assert None not in limits.as_dict().values()
+@pytest.mark.parametrize("limits", [REQUEST_LIMITS, UPLOAD_LIMITS])
+def test_no_step_of_a_request_may_take_forever_by_default(limits: RequestLimits) -> None:
+    steps = limits.step.as_dict().values()
+
+    assert None not in steps
+    assert max(step for step in steps if step is not None) < limits.total <= 15 * 60
+
+
+@pytest.mark.parametrize("where", ["headers", "body"])
+def test_a_server_that_sends_a_byte_now_and_then_is_an_error(stub: GiteaStub, token_file: Path, where: str) -> None:
+    """Every read succeeds in time, so only the bound on the whole request can end it."""
+    stub.reply("GET", _TAG, Trickle(where))
+    server = GiteaServer(api_url=stub.api_url, token_file=token_file)
+    limits = RequestLimits(httpx2.Timeout(_FAR_BELOW_THE_DEFAULTS), total=0.5)
+    host = GiteaHost(server, GiteaRepository("acme", "tool"), limits=limits)
+
+    started = time.perf_counter()
+    said = _refusal(lambda: host.release_exists(_TAG))
+
+    assert said.endswith("got no whole answer within 0.5 seconds")
+    assert time.perf_counter() - started < _FAR_BELOW_THE_DEFAULTS
+
+
+def test_an_upload_that_was_received_gets_no_endless_answer_either(
+    stub: GiteaStub, token_file: Path, tmp_path: Path
+) -> None:
+    release = stub.add_release(_TAG, ("tool", 1))
+    stub.reply("POST", "/assets", Trickle("body"))
+    server = GiteaServer(api_url=stub.api_url, token_file=token_file)
+    limits = RequestLimits(httpx2.Timeout(_FAR_BELOW_THE_DEFAULTS), total=0.5)
+    host = GiteaHost(server, GiteaRepository("acme", "tool"), upload_limits=limits)
+
+    assert "got no whole answer" in _refusal(lambda: host.upload_files(_TAG, [_file(tmp_path, "tool", b"x")]))
+    assert stub.files(release) == [("tool", 1)]
+
+
+def test_an_upload_that_was_given_up_stops_sending(stub: GiteaStub, token_file: Path, tmp_path: Path) -> None:
+    stub.add_release(_TAG)
+    stub.hold_upload = threading.Event()
+    size = 64 * 1024 * 1024  # far more than the socket buffers take while the stub reads nothing
+    with (tmp_path / "tool").open("wb") as stream:
+        stream.truncate(size)
+    server = GiteaServer(api_url=stub.api_url, token_file=token_file)
+    limits = RequestLimits(httpx2.Timeout(_FAR_BELOW_THE_DEFAULTS), total=0.5)
+    host = GiteaHost(server, GiteaRepository("acme", "tool"), upload_limits=limits)
+
+    said = _refusal(lambda: host.upload_files(_TAG, [tmp_path / "tool"]))
+    stub.hold_upload.set()
+    stub.upload_ended.wait()
+
+    assert "got no whole answer" in said
+    assert stub.uploaded_bytes < size
 
 
 def test_a_server_that_closes_the_connection_is_an_error(host: GiteaHost, stub: GiteaStub) -> None:
@@ -315,8 +377,84 @@ def test_a_server_that_closes_the_connection_is_an_error(host: GiteaHost, stub: 
 
 
 # ---------------------------------------------------------------------------
+# The environment's proxy and CA settings
+# ---------------------------------------------------------------------------
+
+
+def _https_host(token_file: Path) -> GiteaHost:
+    server = GiteaServer(api_url="https://git.example.invalid/api/v1", token_file=token_file)
+    return GiteaHost(server, GiteaRepository("acme", "tool"))
+
+
+@pytest.mark.parametrize("name", ["HTTP_PROXY", "ALL_PROXY", "http_proxy", "all_proxy"])
+def test_a_plain_http_request_uses_no_proxy(
+    host: GiteaHost, stub: GiteaStub, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    with GiteaStub() as proxy:
+        monkeypatch.setenv(name, proxy.api_url.removesuffix("/api/v1"))
+
+        assert host.release_exists(_TAG) is False
+        assert proxy.seen == []
+    assert len(stub.seen) == 1
+
+
+@pytest.mark.parametrize("name", ["HTTPS_PROXY", "ALL_PROXY"])
+def test_an_https_request_goes_through_the_users_proxy_without_showing_it_the_token(
+    token_file: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    with GiteaStub() as proxy:
+        monkeypatch.setenv(name, proxy.api_url.removesuffix("/api/v1"))
+        _refusal(lambda: _https_host(token_file).release_exists(_TAG))
+
+        assert [(seen.method, seen.path) for seen in proxy.seen] == [("CONNECT", "git.example.invalid:443")]
+        assert proxy.seen[0].authorization == ""
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "said"),
+    [
+        ("SSL_CERT_FILE", "no-such-file.pem", "the CA certificates of SSL_CERT_FILE or SSL_CERT_DIR cannot be used"),
+        ("SSL_CERT_FILE", "token", "the CA certificates of SSL_CERT_FILE or SSL_CERT_DIR cannot be used"),
+        ("ALL_PROXY", "socks5://user:hunter2@127.0.0.1:1", "a SOCKS proxy is not supported"),
+        ("HTTPS_PROXY", "foo:hunter2:baz", "a proxy variable holds no usable"),
+        ("ALL_PROXY", "ftp://user:hunter2@proxy", "a proxy variable holds no usable"),
+    ],
+)
+def test_settings_that_allow_no_client_are_found_without_a_request_and_not_quoted(
+    token_file: Path, monkeypatch: pytest.MonkeyPatch, name: str, value: str, said: str
+) -> None:
+    monkeypatch.setenv(name, str(token_file.with_name(value)) if name == "SSL_CERT_FILE" else value)
+
+    with pytest.raises(ReleaseHostError) as caught:
+        _https_host(token_file).check_usable()
+
+    assert said in str(caught.value)
+    assert "hunter2" not in "".join(traceback.format_exception(caught.value))
+    assert caught.value.__context__ is None
+    assert said in _refusal(lambda: _https_host(token_file).release_exists(_TAG))
+
+
+def test_ca_settings_do_not_matter_to_a_plain_http_server(
+    host: GiteaHost, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "missing.pem"))
+
+    host.check_usable()
+
+
+# ---------------------------------------------------------------------------
 # The token
 # ---------------------------------------------------------------------------
+
+
+def test_a_token_a_redirect_carries_percent_encoded_is_cut_out(
+    host: GiteaHost, stub: GiteaStub, token_file: Path
+) -> None:
+    token_file.write_text("ab/cd+ef==", encoding="utf-8")
+    stub.reply("GET", _TAG, Reply(302, headers={"Location": "/login?token=ab%2Fcd%2Bef%3D%3D"}))
+
+    with pytest.raises(ReleaseHostError, match=r"/login\?token=\*\*\*;"):
+        host.release_exists(_TAG)
 
 
 @pytest.mark.parametrize("padding", [0, 280, 296])

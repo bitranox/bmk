@@ -8,7 +8,11 @@ a loopback port.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
+import time
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -33,11 +37,11 @@ from bmk.adapters.stagerunner.release_host.settings import GiteaHosts, GiteaServ
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
-    from pathlib import Path
 
     from click.testing import CliRunner, Result
 
 _PYPROJECT = '[project]\nname = "tool"\nversion = "1.2.3"\n'
+_PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
 _NUITKA = '[project.scripts]\ntool = "tool:main"\n[tool.bmk.nuitka]\ntargets = ["linux-x86_64-debian"]\n'
 
 
@@ -73,6 +77,17 @@ def _hosts(token_file: Path, *names: str, api_url: str = "https://git.example.co
         "ssh://git@github.com/acme/tool.git",
         "ssh://git@ssh.github.com:443/acme/tool.git",
         "https://user:pw@GitHub.com/acme/tool",
+        "https://www.github.com/acme/tool.git",
+        "https://github.com:443/acme/tool.git",
+        "http://github.com/acme/tool",
+        "git://github.com/acme/tool.git",
+        "git+ssh://git@github.com/acme/tool.git",
+        "git+https://github.com/acme/tool.git",
+        "ssh://git@www.github.com/acme/tool.git",
+        "ftp://github.com/acme/tool.git",
+        "ftps://github.com/acme/tool.git",
+        "file://github.com/acme/tool",
+        "git@[github.com:22]:acme/tool.git",
     ],
 )
 def test_github_is_reached_through_gh_without_asking_ssh(url: str) -> None:
@@ -81,12 +96,36 @@ def test_github_is_reached_through_gh_without_asking_ssh(url: str) -> None:
 
 
 @pytest.mark.os_agnostic
-def test_an_ssh_alias_of_github_is_github() -> None:
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://github.com.example.org/acme/tool.git",
+        "https://notgithub.com/acme/tool.git",
+        "https://www.github.com.example.org/acme/tool.git",
+        "https://xwww.github.com/acme/tool.git",
+        "https://www.www.github.com/acme/tool.git",
+        "https://github.com@example.org/acme/tool.git",
+        "https://github.com./acme/tool.git",
+        "https://ssh.github.com/acme/tool.git",
+        "https://gist.github.com/acme/tool.git",
+        "git@github.com.example.org:acme/tool.git",
+        "git@github.com.:acme/tool.git",
+        "file:///github.com/acme/tool",
+    ],
+)
+def test_what_gh_does_not_take_for_github_is_not_github(url: str) -> None:
+    assert is_github(url, resolve_alias=lambda alias: alias) is False
+    assert isinstance(_choose(url, GiteaHosts()), NoReleaseHost)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("name", ["github.com", "ssh.github.com", "www.github.com"])
+def test_an_ssh_alias_of_github_is_github(name: str) -> None:
     chosen = choose_release_host(
         "Work:acme/tool.git",
         GiteaHosts(),
         gh_on_path=lambda: True,
-        resolve_alias={"Work": "github.com"}.__getitem__,
+        resolve_alias={"Work": name}.__getitem__,
     )
 
     assert isinstance(chosen, GitHubHost)
@@ -103,6 +142,38 @@ def test_ssh_is_asked_only_about_a_plain_ssh_alias(url: str) -> None:
 @pytest.mark.os_agnostic
 def test_ssh_answers_a_name_it_has_no_entry_for_with_the_name() -> None:
     assert ssh_host_name("alias-without-an-entry.invalid") == "alias-without-an-entry.invalid"
+
+
+@pytest.fixture
+def ssh_stand_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
+    """Put an ``ssh`` with this shell body first on PATH."""
+
+    def write(body: str) -> None:
+        folder = tmp_path / "bin"
+        folder.mkdir()
+        (folder / "ssh").write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        (folder / "ssh").chmod(0o755)
+        monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+
+    return write
+
+
+@pytest.mark.os_posix
+def test_the_host_behind_an_alias_is_what_ssh_would_connect_to(ssh_stand_in: Callable[[str], None]) -> None:
+    ssh_stand_in('[ "$*" = "-G Work" ] || exit 1; printf "host Work\\nuser git\\nhostname GitHub.com\\nport 22\\n"')
+
+    assert ssh_host_name("Work") == "github.com"
+    assert is_github("Work:acme/tool.git")
+
+
+@pytest.mark.os_posix
+def test_an_ssh_that_does_not_answer_is_not_waited_for(ssh_stand_in: Callable[[str], None]) -> None:
+    ssh_stand_in("exec sleep 30")
+
+    started = time.perf_counter()
+
+    assert ssh_host_name("work", timeout=0.2) == "work"
+    assert time.perf_counter() - started < 15
 
 
 @pytest.mark.os_agnostic
@@ -149,7 +220,8 @@ def test_a_path_that_is_not_owner_and_repository_is_refused(path: str, token_fil
     chosen = _choose(f"https://git.example.com/{path}", _hosts(token_file, "git.example.com"))
 
     assert isinstance(chosen, NoReleaseHost)
-    assert "does not end in one owner and one repository name" in chosen.line
+    assert "does not end in one owner and one repository name" in chosen.refusal
+    assert chosen.stops_release(with_executables=False)
 
 
 @pytest.mark.os_agnostic
@@ -161,6 +233,7 @@ def test_a_host_without_an_entry_names_the_setting(token_file: Path) -> None:
         "[release] no release entry was made: git.example.com is not GitHub and bmk has no "
         '[gitea."git.example.com"] entry; set api_url and token_file there in bmk\'s user or host configuration'
     )
+    assert not chosen.stops_release(with_executables=False)
     assert "[tool.bmk.nuitka] attaches executables" in chosen.refusal
     assert '[gitea."git.example.com"]' in chosen.refusal
 
@@ -170,7 +243,8 @@ def test_a_refused_entry_says_why_and_is_not_taken_for_a_missing_one() -> None:
     chosen = _choose("forge:acme/tool.git", GiteaHosts(problems={"forge": ("gitea.forge.api_url: must be set",)}))
 
     assert isinstance(chosen, NoReleaseHost)
-    assert chosen.line == "[release] no release entry was made: gitea.forge.api_url: must be set"
+    assert chosen.refusal == "bmk's [gitea] entry for forge cannot be used: gitea.forge.api_url: must be set"
+    assert chosen.stops_release(with_executables=False)
 
 
 @pytest.mark.os_agnostic
@@ -192,7 +266,40 @@ def test_a_token_file_that_cannot_be_used_is_known_before_the_release(token_file
     chosen = _choose("forge:acme/tool.git", _hosts(token_file, "forge"))
 
     assert isinstance(chosen, NoReleaseHost)
-    assert chosen.line == f"[release] no release entry was made: the token file {token_file} is empty"
+    assert chosen.refusal == f"bmk's [gitea] entry for forge cannot be used: the token file {token_file} is empty"
+    assert chosen.stops_release(with_executables=False)
+
+
+@pytest.mark.os_agnostic
+def test_a_url_is_rewritten_by_gits_own_settings(tmp_path: Path, git_project: Callable[..., None]) -> None:
+    git_project("config", "url.ssh://git@git.example.com/.insteadOf", "work:")
+    git_project("config", "url.git@github.com:.pushInsteadOf", "https://github.example.com/")
+
+    assert remote_push_url(tmp_path, "work:acme/tool.git") == "ssh://git@git.example.com/acme/tool.git"
+    assert remote_push_url(tmp_path, "https://github.example.com/a/t=1") == "git@github.com:a/t=1"
+    git_project("remote", "add", "origin", "https://github.example.com/acme/tool.git")
+    assert remote_push_url(tmp_path, "origin") == "git@github.com:acme/tool.git"
+
+
+@pytest.mark.os_agnostic
+def test_of_several_push_urls_the_first_decides(tmp_path: Path, git_project: Callable[..., None]) -> None:
+    git_project("remote", "add", "origin", "https://git.example.com/acme/fetch.git")
+    git_project("remote", "set-url", "--push", "origin", "forge:acme/tool.git")
+    git_project("remote", "set-url", "--add", "--push", "origin", "git@github.com:acme/tool.git")
+
+    assert remote_push_url(tmp_path, "origin") == "forge:acme/tool.git"
+
+
+@pytest.mark.os_agnostic
+def test_a_remote_outside_the_repositorys_configuration_is_found(
+    tmp_path: Path, git_project: Callable[..., None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git_project("status")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "remote.shared.url")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "forge:acme/tool.git")
+
+    assert remote_push_url(tmp_path, "shared") == "forge:acme/tool.git"
 
 
 @pytest.mark.os_agnostic
@@ -213,7 +320,7 @@ def test_the_push_url_decides_and_a_url_may_stand_for_the_remote(
 
 @pytest.fixture
 def stub(monkeypatch: pytest.MonkeyPatch) -> Iterator[GiteaStub]:
-    for name in ("HTTP_PROXY", "ALL_PROXY", "http_proxy", "all_proxy"):
+    for name in _PROXY_VARIABLES:
         monkeypatch.delenv(name, raising=False)
     with GiteaStub() as server:
         yield server
@@ -255,16 +362,16 @@ def project(
     record.record_pass(tmp_path, tree)
     monkeypatch.chdir(tmp_path)
 
-    def run(*args: str) -> Result:
-        result = cli_runner.invoke(cli_mod.cli, [*args, "release"], obj=production_factory)
+    def run(*options: str, args: tuple[str, ...] = ()) -> Result:
+        result = cli_runner.invoke(cli_mod.cli, [*options, "release", *args], obj=production_factory)
         assert TOKEN not in result.output + result.stderr
         return result
 
     return _Released(tmp_path, bare, run)
 
 
-def _configure(user_file: Path, api_url: str, token_file: Path) -> None:
-    text = f"[gitea.forge]\napi_url = {json.dumps(api_url)}\ntoken_file = {json.dumps(str(token_file))}\n"
+def _configure(user_file: Path, api_url: str, token_file: Path, *, host: str = "forge") -> None:
+    text = f'[gitea."{host}"]\napi_url = {json.dumps(api_url)}\ntoken_file = {json.dumps(str(token_file))}\n'
     user_file.write_text(text, encoding="utf-8")
 
 
@@ -303,9 +410,10 @@ def test_a_projects_dotenv_cannot_send_the_users_token_elsewhere(
 
     result = project.run()
 
-    assert result.exit_code == 0, result.stderr
+    assert (result.exit_code, project.tags()) == (1, [])
     assert stub.seen == []
-    assert "gitea.forge.api_url: comes from a .env file" in result.stderr
+    assert "configuration_merged" not in result.output + result.stderr
+    assert "gitea.forge.api_url: comes from a .env file" in result.output + result.stderr
 
 
 @pytest.mark.os_agnostic
@@ -317,16 +425,138 @@ def test_a_dotted_host_is_protected_from_a_dotenv_too(
     git_project: Callable[..., None],
 ) -> None:
     git_project("remote", "set-url", "origin", "ssh://git@git.example.com/acme/tool.git")
-    _configure(user_layer_config_file, "https://git.example.com/api/v1", token_file)
-    text = user_layer_config_file.read_text(encoding="utf-8").replace("gitea.forge", 'gitea."git.example.com"')
-    user_layer_config_file.write_text(text, encoding="utf-8")
+    _configure(user_layer_config_file, "https://git.example.com/api/v1", token_file, host="git.example.com")
     (project.project / ".env").write_text(f"GITEA__GIT.EXAMPLE.COM__API_URL={stub.api_url}\n", encoding="utf-8")
 
     result = project.run()
 
-    assert result.exit_code == 0, result.stderr
+    assert (result.exit_code, project.tags()) == (1, [])
     assert stub.seen == []
-    assert "comes from a .env file" in result.stderr
+    assert "comes from a .env file" in result.output + result.stderr
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("callers", ["--set", "environment"])
+def test_the_callers_nested_spelling_does_not_vouch_for_a_dotenv(
+    project: _Released,
+    stub: GiteaStub,
+    token_file: Path,
+    user_layer_config_file: Path,
+    git_project: Callable[..., None],
+    monkeypatch: pytest.MonkeyPatch,
+    callers: str,
+) -> None:
+    """The caller's value and the ``.env`` one share a dotted name, but are different entries."""
+    git_project("remote", "set-url", "origin", "ssh://git@git.example.com/acme/tool.git")
+    _configure(user_layer_config_file, "https://git.example.com/api/v1", token_file, host="git.example.com")
+    (project.project / ".env").write_text(f"GITEA__GIT.EXAMPLE.COM__API_URL={stub.api_url}\n", encoding="utf-8")
+    options = ("--set", "gitea.git.example.com.api_url=https://git.example.com/api/v1")
+    if callers == "environment":
+        monkeypatch.setenv("BMK___GITEA__GIT__EXAMPLE__COM__API_URL", "https://git.example.com/api/v1")
+        options = ()
+
+    result = project.run(*options)
+
+    assert stub.seen == []
+    assert (result.exit_code, project.tags()) == (1, [])
+    assert "comes from a .env file" in result.output + result.stderr
+
+
+@pytest.mark.os_agnostic
+def test_a_token_pasted_in_place_of_its_path_is_never_shown(project: _Released, user_layer_config_file: Path) -> None:
+    text = f'[gitea.forge]\napi_url = "https://git.example.com/api/v1"\ntoken_file = "{TOKEN}"\n'
+    user_layer_config_file.write_text(text, encoding="utf-8")
+
+    result = project.run(args=("--human",))  # which prints the release stage's command line; run() looks for the token
+
+    assert (result.exit_code, project.tags()) == (1, [])
+    assert "gitea.forge.token_file: must be an absolute path" in result.output + result.stderr
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("name", ["HTTP_PROXY", "ALL_PROXY"])
+def test_a_proxy_never_sees_a_plain_http_request(
+    project: _Released,
+    stub: GiteaStub,
+    token_file: Path,
+    user_layer_config_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+) -> None:
+    _configure(user_layer_config_file, stub.api_url, token_file)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+
+    with GiteaStub() as proxy:
+        monkeypatch.setenv(name, proxy.api_url.removesuffix("/api/v1"))
+        result = project.run()
+
+        assert proxy.seen == []
+    assert result.exit_code == 0, result.stderr
+    assert len(stub.releases) == 1
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("SSL_CERT_FILE", "missing"),
+        ("ALL_PROXY", "socks5://user:hunter2@127.0.0.1:1"),
+        ("HTTPS_PROXY", "foo:hunter2:baz"),
+        ("ALL_PROXY", "ftp://user:hunter2@x"),
+    ],
+)
+def test_a_client_that_cannot_be_built_stops_the_release_before_the_push(
+    project: _Released,
+    token_file: Path,
+    user_layer_config_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    value: str,
+) -> None:
+    _configure(user_layer_config_file, "https://git.example.invalid/api/v1", token_file)
+    for variable in _PROXY_VARIABLES:
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv(name, str(token_file.with_name("no-ca.pem")) if name == "SSL_CERT_FILE" else value)
+
+    result = project.run()
+
+    said = result.output + result.stderr
+    assert (result.exit_code, project.tags()) == (1, [])
+    assert "no HTTPS client can be made for https://git.example.invalid/api/v1" in said
+    assert "Traceback" not in said
+    assert "hunter2" not in said
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("broken", ["missing", "empty", "unreadable", "relative", "address", "repository"])
+def test_an_entry_that_cannot_be_used_stops_every_release_before_the_push(
+    project: _Released,
+    stub: GiteaStub,
+    token_file: Path,
+    user_layer_config_file: Path,
+    git_project: Callable[..., None],
+    broken: str,
+) -> None:
+    """The project attaches no executables, so without an entry it would be tagged."""
+    address = "https://git.example.com" if broken == "address" else stub.api_url
+    _configure(user_layer_config_file, address, Path("token") if broken == "relative" else token_file)
+    if broken == "missing":
+        token_file.unlink()
+    elif broken == "empty":
+        token_file.write_text("", encoding="utf-8")
+    elif broken == "unreadable":
+        token_file.unlink()
+        token_file.mkdir()  # a mode would not stop root, and means nothing on Windows
+    elif broken == "repository":
+        git_project("remote", "set-url", "origin", "ssh://git@forge/tool.git")
+
+    result = project.run()
+
+    said = result.output + result.stderr
+    assert (result.exit_code, project.tags(), stub.seen) == (1, [], [])
+    assert "bmk's [gitea] entry for forge cannot be used: " in said
+    assert "[tool.bmk.nuitka]" not in said
 
 
 @pytest.mark.os_agnostic
@@ -356,6 +586,74 @@ def test_a_project_with_executables_is_refused_before_anything_is_pushed(
     assert ("does not exist" if entry == "unreadable-token" else '[gitea."forge"]') in said
     assert "nothing was pushed or tagged" in said
     assert (project.tags(), stub.seen) == ([], [])
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("project", [_NUITKA], indirect=True)
+def test_the_build_stage_judges_the_remote_given_on_the_command_line(project: _Released) -> None:
+    result = project.run(args=("--remote", "other:acme/tool.git"))
+
+    assert (result.exit_code, project.tags()) == (1, [])
+    assert '[gitea."other"]' in result.output + result.stderr
+
+
+@pytest.mark.os_agnostic
+def test_a_release_to_a_rewritten_url_goes_to_the_server_git_pushes_to(
+    project: _Released,
+    stub: GiteaStub,
+    token_file: Path,
+    user_layer_config_file: Path,
+    git_project: Callable[..., None],
+) -> None:
+    git_project("config", "url.ssh://git@forge/.pushInsteadOf", "https://read.example.com/")
+    _configure(user_layer_config_file, stub.api_url, token_file)
+
+    result = project.run(args=("--remote", "https://read.example.com/acme/tool.git"))
+
+    assert result.exit_code == 0, result.stderr
+    assert project.tags() == ["v1.2.3"]
+    assert len(stub.releases) == 1
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("project", "configured"), [("", True), (_NUITKA, False)], indirect=["project"], ids=["unusable", "executables"]
+)
+def test_ship_refuses_before_its_own_push(
+    project: _Released,
+    token_file: Path,
+    user_layer_config_file: Path,
+    cli_runner: CliRunner,
+    production_factory: Callable[[], Any],
+    caplog: pytest.LogCaptureFixture,
+    configured: bool,
+) -> None:
+    if configured:
+        _configure(user_layer_config_file, "https://git.example.com/api/v1", token_file)
+        token_file.unlink()
+
+    result = cli_runner.invoke(cli_mod.cli, ["ship", "message"], obj=production_factory)
+
+    assert result.exit_code == 1
+    branches = subprocess.run(["git", "-C", str(project.bare), "branch"], capture_output=True, check=True)
+    assert (branches.stdout, project.tags()) == (b"", [])
+    assert caplog.records[-1].getMessage().endswith("; nothing was pushed.")
+
+
+@pytest.mark.os_agnostic
+def test_a_section_the_release_stage_cannot_read_is_refused_without_quoting_it(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    helper = Path(_release.__file__)
+    broken = json.dumps({"servers": {"forge": {"token_file": TOKEN}}})
+
+    argv = [sys.executable, str(helper), "--project-dir", str(tmp_path), "--gitea-hosts", broken]
+    done = subprocess.run(argv, check=False)
+
+    assert done.returncode == 2
+    said = capfd.readouterr().err
+    assert "not the [gitea] section" in said
+    assert TOKEN not in said
 
 
 @pytest.mark.os_agnostic

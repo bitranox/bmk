@@ -255,6 +255,7 @@ def _wire_ship(
     ``test-all`` pass is already recorded, so ship goes straight to the release.
     """
     monkeypatch.setattr(ship_cmd, "releases_to_github", fake_of(ship_cmd.releases_to_github).returning(on_github))
+    monkeypatch.setattr(ship_cmd, "release_problem", fake_of(ship_cmd.release_problem).returning(None))
     monkeypatch.setattr(ship_cmd.shutil, "which", _which(gh))
     monkeypatch.setattr("bmk.adapters.cli.commands.push_cmd.run_push", _record(order, "push"))
 
