@@ -390,8 +390,12 @@ server that the remote's push URL names:
 | Remote                               | Release entry                                                                 |
 |--------------------------------------|-------------------------------------------------------------------------------|
 | github.com, or an ssh alias of it    | through the `gh` CLI; without `gh` none is made                               |
-| a host with a `[gitea.<host>]` table | through that Gitea's API                                                      |
+| a host with a `[gitea.<host>]` table | through that Gitea's API; a table that cannot be used stops the release       |
 | anything else                        | none; one line names the setting that would enable it, and the exit code is 0 |
+
+The URL is the one git would push to, after its `insteadOf` and `pushInsteadOf` settings, also when
+`--remote` gives a URL in place of a name. git pushes to every push URL a remote has; the first one
+decides where the release entry is made.
 
 `<host>` is the host name in the remote's URL, or the ssh alias when the URL uses one. The table
 belongs in the user or host configuration; a value from a `.env` file is refused, since the table
@@ -407,9 +411,26 @@ api_url = "https://git.example.com/api/v1"
 token_file = "~/.credentials/gitea-token"
 ```
 
+`token_file` is an absolute path, or one starting with `~`, in a folder that exists. Anything else
+is refused with a message that names the setting and not its value, because the value may be the
+token itself, pasted in place of its path.
+
+A table that cannot be used stops every release to that host before anything is pushed or tagged,
+with or without executables: a refused value, a token file that is missing, unreadable or empty, or
+proxy and CA settings that no HTTPS client can be made with.
+
+A request to an `http://` address never goes through a proxy, which could read the token. For
+`https://` the proxy variables (`HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`) and the CA variables
+(`SSL_CERT_FILE`, `SSL_CERT_DIR`) count; a SOCKS proxy is not supported.
+
+A request may take 60 seconds in all. An upload may take as long as the line needs: it is given up
+when no further piece of the file could be sent for 60 seconds, or when the server's answer is not
+complete 15 minutes after the last piece was read from the file.
+
 A redirect from the server is reported, not followed: a renamed repository answers one, and the
 remote's URL is then out of date. When the server refuses the entry, `release` exits 1 with the tag
-already pushed; running `make release` again makes it.
+already pushed; running `make release` again makes it. An entry that exists for the tag gets the new
+title and notes; one that is a draft stays a draft.
 
 `release` refuses, before it pushes or tags anything, a commit whose content has no recorded
 `test-all` pass: `make test` checks only the newest declared Python, so `test-all` (every declared

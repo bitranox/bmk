@@ -11,7 +11,9 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 - `make release` makes the release entry, and attaches the `[tool.bmk.nuitka]` executables, on a
   self-hosted Gitea. bmk's `[gitea.<host>]` table maps the host (or ssh alias) of the release remote
   to the API's address and a token file. It is read from the machine's configuration, never from a
-  `.env` file. A remote on GitHub goes through `gh` as before.
+  `.env` file. A table that cannot be used (a refused value, a missing or empty token file, proxy or
+  CA settings no HTTPS client can be made with) stops the release before anything is pushed. A
+  remote on GitHub goes through `gh` as before.
 
 ### Changed
 
@@ -20,7 +22,11 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   it. A project with executables is refused before anything is pushed. This includes a GitHub
   Enterprise host.
 - `make ship` to a remote that is not on GitHub asks `gh` for nothing: `--ci` is refused before the
-  push, and one line says that no release workflow was watched.
+  push, and one line says that no release workflow was watched. A release that the server's
+  `[gitea.<host>]` table, or its absence, would refuse is refused before ship's push too.
+- The Codecov upload takes the repository's owner and name from every form of remote URL that git
+  pushes to (`ssh://`, `git@[host:port]:path`, an ssh alias, `git+ssh://` and more), and passes them
+  to Codecov where it passed none for those forms before.
 
 ## [3.41.0] - 2026-12-24
 
