@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import threading
 import time
 from typing import TYPE_CHECKING
@@ -38,6 +40,22 @@ def test_a_request_that_hangs_is_given_up_and_told_so() -> None:
     release.set()
 
     assert seen[0].given_up is True
+
+
+def test_a_request_that_was_given_up_does_not_keep_the_program_alive() -> None:
+    program = (
+        "import threading\n"
+        "from bmk.adapters.stagerunner.release_host.deadline import GivenUpError, finish_in_time\n"
+        "try:\n"
+        "    finish_in_time(lambda progress: threading.Event().wait(), total=0.2)\n"
+        "except GivenUpError:\n"
+        "    print('given up')\n"
+    )
+
+    # The timeout only ends a program that hangs: subprocess.run then kills it and raises.
+    done = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, check=True, timeout=60)
+
+    assert done.stdout.strip() == "given up"
 
 
 def test_a_request_goes_on_far_past_its_time_while_it_moves(tmp_path: Path) -> None:
