@@ -8,6 +8,8 @@ delegate to another via ``PipelineAction`` (e.g. ``bld`` -> ``clean``).
 
 from __future__ import annotations
 
+import sys
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from bmk.domain.enums import BumpPart, ToolOutputFormat, VenvProvisioning
@@ -28,7 +30,14 @@ from .venv import (
     venv_python,
     venv_sync_disabled,
 )
-from .windows.gate import IntegrationTestsAction, LocalTestsAction, WindowsTestsAction, windows_cell_tests
+from .windows.gate import (
+    GateExit,
+    IntegrationTestsAction,
+    LocalTestsAction,
+    WindowsRefusedError,
+    WindowsTestsAction,
+    windows_cell_tests,
+)
 from .windows.ssh_runner import SshRemoteRunner
 
 if TYPE_CHECKING:
@@ -67,10 +76,15 @@ def purge_action(ctx: StageContext) -> int:
 
 def matrix_action(ctx: StageContext) -> int:
     """Run pytest + pyright on every Python version the classifiers declare (``test-all``)."""
+    try:
+        run_tests = windows_cell_tests(ctx, runner=SshRemoteRunner())
+    except WindowsRefusedError as exc:
+        sys.stderr.write(f"Error: {exc}\n")
+        return GateExit.CANNOT_RUN
     return _matrix.main(
         project_dir=ctx.project_dir,
         quiet=ctx.output_format is not ToolOutputFormat.TEXT,
-        run_tests=windows_cell_tests(ctx, runner=SshRemoteRunner()),
+        run_tests=run_tests,
     )
 
 
@@ -253,6 +267,26 @@ PIPELINES: dict[str, tuple[Stage, ...]] = {
 PORTED_PREFIXES: frozenset[str] = frozenset(PIPELINES)
 
 
+def _with_a_test_run(stages: list[Stage]) -> list[Stage]:
+    """``stages`` with each half of the test run told when an overlay took the other half away.
+
+    The local pytest stage leaves a Windows-only project's suite to the Windows stage, and on Windows
+    the Windows stage leaves it to the local one. Each may do that only while the other is there: an
+    overlay can remove or replace either, and the pipeline would then pass without running a test.
+    """
+    runs_on_windows = any(isinstance(stage.action, WindowsTestsAction) for stage in stages)
+    runs_here = any(isinstance(stage.action, LocalTestsAction) for stage in stages)
+
+    def told(stage: Stage) -> Stage:
+        if isinstance(stage.action, LocalTestsAction) and not runs_on_windows:
+            return replace(stage, action=stage.action.kept_here())
+        if isinstance(stage.action, WindowsTestsAction) and not runs_here:
+            return replace(stage, action=stage.action.without_local_run())
+        return stage
+
+    return [told(stage) for stage in stages]
+
+
 def resolve_python_pipeline(cwd: Path, prefix: str) -> list[Stage] | None:
     """Resolve the stages to run for ``prefix``, or ``None`` if it is unknown.
 
@@ -262,4 +296,4 @@ def resolve_python_pipeline(cwd: Path, prefix: str) -> list[Stage] | None:
     """
     if prefix not in PIPELINES and load_overlay(cwd, prefix) is None:
         return None
-    return resolve_stages(cwd, prefix, PIPELINES.get(prefix, ()))
+    return _with_a_test_run(resolve_stages(cwd, prefix, PIPELINES.get(prefix, ())))

@@ -90,6 +90,7 @@ if pytest is not None:
             facts["project_workers"] = getattr(config.option, "numprocesses", None) is not None
             facts["project_dist"] = getattr(config.option, "dist", "no") not in ("no", None)
             facts["project_markexpr"] = getattr(config.option, "markexpr", "") or ""
+            facts["project_no_cov"] = bool(getattr(config.option, "no_cov", False))
             return 0
     pytest.main(["-p", "no:cacheprovider"], plugins=[_Probe()])
     if facts.get("xdist_loaded"):
@@ -158,6 +159,7 @@ class PytestPlugins(BaseModel):
             error, a timeout), since a module that failed to import may hold a mark.
         project_markexpr: The ``-m`` expression the project's own configuration passes (ini
             addopts and ``PYTEST_ADDOPTS``, already merged by pytest); empty when it passes none.
+        project_no_cov: The project's own configuration passes ``--no-cov``.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -172,6 +174,7 @@ class PytestPlugins(BaseModel):
     groups_ignored: bool = False
     groups_used: bool = True
     project_markexpr: str = ""
+    project_no_cov: bool = False
 
     @property
     def support(self) -> ParallelSupport:

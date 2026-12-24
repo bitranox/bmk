@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 
 _LIVE: set[subprocess.Popen[str]] = set()
 _LOCK = threading.Lock()
+_INTERRUPTED = threading.Event()
 
 # Only signals that exist on this platform. SIGINT is universal; SIGTERM exists
 # on Windows too but is settable there, so include whichever are present.
@@ -37,15 +38,31 @@ _HANDLED_SIGNALS: tuple[signal.Signals, ...] = tuple(
 
 
 def register(proc: subprocess.Popen[str]) -> None:
-    """Track a live child process so a signal handler can terminate it."""
+    """Track a live child process so a signal handler can terminate it.
+
+    A child started just as the signal arrived is missed by the handler's sweep, so it is
+    terminated here.
+    """
     with _LOCK:
         _LIVE.add(proc)
+    if _INTERRUPTED.is_set():
+        with contextlib.suppress(ProcessLookupError, OSError):
+            proc.terminate()
 
 
 def unregister(proc: subprocess.Popen[str]) -> None:
     """Stop tracking a child process (it has finished or been handled)."""
     with _LOCK:
         _LIVE.discard(proc)
+
+
+def interrupted() -> bool:
+    """Whether SIGINT/SIGTERM ended the running pipeline.
+
+    A worker that waits its turn asks this before it starts anything: terminating the children that
+    already run only lets the next one in.
+    """
+    return _INTERRUPTED.is_set()
 
 
 def live_count() -> int:
@@ -86,9 +103,11 @@ def install_signal_handlers() -> Generator[None]:
         return
 
     def handler(signum: int, _frame: object) -> None:
+        _INTERRUPTED.set()
         terminate_all()
         raise SystemExit(128 + signum)
 
+    _INTERRUPTED.clear()
     previous: dict[signal.Signals, _SavedHandler] = {}
     for sig in _HANDLED_SIGNALS:
         _install_one(sig, handler, previous)
@@ -98,3 +117,4 @@ def install_signal_handlers() -> Generator[None]:
         for sig, prev in previous.items():
             with contextlib.suppress(ValueError, OSError, TypeError):
                 signal.signal(sig, prev)
+        _INTERRUPTED.clear()

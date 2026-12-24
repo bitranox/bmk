@@ -123,7 +123,7 @@ class _GateOutcome(NamedTuple):
 
 
 #: Runs a cell's tests elsewhere, given its Python; see ``windows.gate.windows_cell_tests``.
-RemoteCellTests: TypeAlias = "Callable[[str | None], CellTests]"
+RemoteCellTests: TypeAlias = "Callable[[str | None, Path], CellTests]"
 
 _WINDOWS_STATUS = {
     GateExit.PASSED: CellStatus.PASSED,
@@ -225,9 +225,10 @@ def _run_gate_in_venv(
     *,
     quiet: bool,
     pytest_workers: str = "1",
-    remote: Callable[[], CellTests] | None = None,
+    remote: Callable[[Path], CellTests] | None = None,
 ) -> _GateOutcome:
-    """Run pytest then pyright in ``venv``; the first failure wins. ``remote`` replaces the local pytest.
+    """Run pytest then pyright in ``venv``; the first failure wins. ``remote`` replaces the local pytest
+    and takes the venv's interpreter.
 
     pytest runs from the venv's own interpreter (the project is installed there), with the
     project's ``exclude-markers`` filter (see :func:`cell_pytest_argv`); pyright is pinned at
@@ -236,7 +237,7 @@ def _run_gate_in_venv(
     python = venv_python(venv)
     env = cell_env(venv)
     tested = (
-        windows_outcome(remote())
+        windows_outcome(remote(python))
         if remote is not None
         else _run_local_tests(python, project_dir, pytest_workers=pytest_workers, env=env)
     )

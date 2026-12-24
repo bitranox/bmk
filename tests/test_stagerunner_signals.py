@@ -67,3 +67,29 @@ def test_sigint_terminates_children_and_exits_128_plus_n() -> None:
         assert proc.wait(timeout=5) is not None
     finally:
         signals.unregister(proc)
+
+
+@pytest.mark.os_posix
+def test_a_child_registered_after_the_interrupt_is_terminated_too() -> None:
+    late = _sleeper()
+    try:
+        with pytest.raises(SystemExit), signals.install_signal_handlers():
+            try:
+                os.kill(os.getpid(), signal.SIGINT)
+            finally:
+                assert signals.interrupted()
+                signals.register(late)
+                assert late.wait(timeout=5) is not None
+    finally:
+        signals.unregister(late)
+        late.kill()
+        late.wait(timeout=5)
+
+
+@pytest.mark.os_posix
+def test_an_interrupted_run_leaves_the_next_one_alone() -> None:
+    with pytest.raises(SystemExit), signals.install_signal_handlers():
+        os.kill(os.getpid(), signal.SIGINT)
+    assert not signals.interrupted()
+    with signals.install_signal_handlers():
+        assert not signals.interrupted()

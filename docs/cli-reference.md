@@ -105,8 +105,8 @@ different venvs. Runs of ONE checkout at the same time each take the first venv 
 first, warm one. A run holds its venv by keeping `<venv>.lock` open, so a killed run frees it at
 once. `--fresh` rebuilds the venv the run gets. Coverage is not measured on Windows (`--no-cov` when
 pytest-cov is loaded), because the Linux run enforces the floor; a
-[Windows-only project](#windows-only-projects) has no Linux run, so its floor is enforced here. pyright is not re-run: `make test` already type-checks every `[tool.ci].os`
-platform.
+[Windows-only project](#windows-only-projects) has no Linux run, so its floor is enforced here.
+pyright is not re-run: `make test` already type-checks every `[tool.ci].os` platform.
 
 This command runs the gate whatever `[tool.ci].os` says and ignores `BMK_SKIP_WINDOWS`. The whole
 remote run is bounded by `windows.timeout_seconds`; past it the ssh session is killed.
@@ -142,10 +142,21 @@ When bmk runs on another OS, such a project's tests run on the `[windows]` host 
 | `make test-all`        | pyright for each declared Python                                   | pytest for each declared Python, one version after another, own venv each |
 | `make codecov`         | unchanged: it runs the suite here to make its report               | nothing                                                                   |
 
-`BMK_SKIP_WINDOWS=1` is refused with exit `2`, because no test at all would run. The same exit comes
-from a missing `[windows]` config, and from a `fail_under` above 0 when the project's pytest does not
-load pytest-cov. In `test-all` those make the version's cell an ERROR, so no pass is recorded for
-`make release`. On Windows itself bmk runs the tests locally, as for any project.
+`BMK_SKIP_WINDOWS=1` is refused with exit `2`, because no test at all would run, and so is a missing
+`[windows]` config; `test-all` refuses both before it builds any venv. `make test` also exits `2` for
+a `fail_under` above 0 when the project's pytest cannot measure coverage: pytest-cov is not loaded, or
+the project's own options pass `--no-cov`. A `test-all` cell whose Windows run could not be done is an
+ERROR, so no pass is recorded for `make release`. After Ctrl-C no further version is started on the
+host.
+
+`make test` writes no `coverage.xml` for such a project: the coverage is measured on the host and only
+printed there.
+
+On Windows itself bmk runs the tests locally and needs no `[windows]` config for them: the `pytest`
+stage is the Windows run, and the `windows_tests` stage passes.
+
+An [overlay](pipelines.md) that removes or replaces the `windows_tests` stage of `make test` keeps the
+suite on this machine, since a pipeline without either would pass with no test run.
 
 ---
 

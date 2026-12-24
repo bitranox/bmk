@@ -2,21 +2,27 @@
 
 from __future__ import annotations
 
+import os
 import shutil
+import signal
+import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 import pytest
 
+from bmk.adapters.stagerunner import signals
+from bmk.adapters.stagerunner.engine import run_pipeline
 from bmk.adapters.stagerunner.helpers import _matrix
-from bmk.adapters.stagerunner.helpers._parallel import PytestPlugins
-from bmk.adapters.stagerunner.model import StageContext
+from bmk.adapters.stagerunner.helpers._parallel import PytestPlugins, probe_parallel
+from bmk.adapters.stagerunner.model import Stage, StageContext
 from bmk.adapters.stagerunner.output import CapturingSink
 from bmk.adapters.stagerunner.project import windows_only
-from bmk.adapters.stagerunner.registry import PIPELINES, matrix_action
+from bmk.adapters.stagerunner.registry import PIPELINES, matrix_action, resolve_python_pipeline
 from bmk.adapters.stagerunner.venv import venv_python
 from bmk.adapters.stagerunner.windows.gate import (
     SKIP_ENV,
@@ -29,6 +35,7 @@ from bmk.adapters.stagerunner.windows.gate import (
     IntegrationTestsAction,
     LocalTestsAction,
     RemoteOutcome,
+    WindowsRefusedError,
     WindowsTests,
     WindowsTestsAction,
     windows_cell_tests,
@@ -199,8 +206,10 @@ class _Probe:
     """Answers what the project's pytest loads without starting an interpreter."""
 
     plugins: PytestPlugins
+    asked: list[str] = field(default_factory=list[str])
 
     def __call__(self, python: str, /, *, env: Mapping[str, str], cwd: Path) -> PytestPlugins:
+        self.asked.append(python)
         return self.plugins
 
 
@@ -280,13 +289,15 @@ def test_integration_tests_run_on_windows_with_only_their_marker_and_no_coverage
     runner = _Runner()
     project = _with_venv(_project(tmp_path, _WINDOWS_ONLY))
 
-    code = _gate(runner, _COV, tests=WindowsTests.INTEGRATION)(_ctx(project, _config(tmp_path)), CapturingSink())
+    ctx = replace(_ctx(project, _config(tmp_path)), args=("-k", "one"))
+    code = _gate(runner, _COV, tests=WindowsTests.INTEGRATION)(ctx, CapturingSink())
 
     assert code == GateExit.PASSED
     args = runner.requests[0].pytest_args
     assert args[args.index("-m") + 1] == "integration"
     assert args.count("-m") == 1
     assert "--no-cov" in args
+    assert args[-2:] == ("-k", "one")
 
 
 @pytest.mark.os_agnostic
@@ -316,13 +327,15 @@ def test_each_matrix_cell_asks_windows_for_its_own_python_and_venv(tmp_path: Pat
     cells = windows_cell_tests(ctx, runner=runner, probe=_Probe(_COV), on_windows=False)
     assert cells is not None
 
-    assert cells("3.14").code == GateExit.PASSED
-    assert cells("3.15t").code == GateExit.PASSED
+    assert cells("3.14", tmp_path / "py314").code == GateExit.PASSED
+    assert cells("3.15t", tmp_path / "py315t").code == GateExit.PASSED
 
     first, second = runner.requests
     assert first.sync_args[first.sync_args.index("--python") + 1] == "3.14"
     assert second.sync_args[second.sync_args.index("--python") + 1] == "3.15t"
     assert first.venv_name != second.venv_name
+    assert "--no-cov" in first.pytest_args
+    assert not [arg for arg in first.pytest_args if arg.startswith("--cov")]
 
 
 @pytest.mark.os_agnostic
@@ -335,14 +348,9 @@ def test_the_matrix_keeps_its_local_tests_for_every_other_project(
 
 
 @pytest.mark.os_agnostic
-def test_a_matrix_cell_without_windows_config_cannot_run(tmp_path: Path) -> None:
-    cells = windows_cell_tests(_ctx(_project(tmp_path, _WINDOWS_ONLY)), runner=_Runner(), on_windows=False)
-    assert cells is not None
-
-    answer = cells("3.15")
-
-    assert answer.code == GateExit.CANNOT_RUN
-    assert "[windows]" in answer.output
+def test_the_matrix_without_windows_config_is_refused_before_any_cell(tmp_path: Path) -> None:
+    with pytest.raises(WindowsRefusedError, match=r"\[windows\]"):
+        windows_cell_tests(_ctx(_project(tmp_path, _WINDOWS_ONLY)), runner=_Runner(), on_windows=False)
 
 
 @pytest.mark.os_agnostic
@@ -371,7 +379,7 @@ def test_the_matrix_hands_the_windows_tests_to_every_cell(tmp_path: Path) -> Non
     (project / "pyproject.toml").write_text(text.replace("[tool.ci]", f"{declared}[tool.ci]"), encoding="utf-8")
     asked: list[str | None] = []
 
-    def tests(python: str | None) -> CellTests:
+    def tests(python: str | None, _interpreter: Path) -> CellTests:
         asked.append(python)
         return CellTests(GateExit.PASSED, "")
 
@@ -381,10 +389,10 @@ def test_the_matrix_hands_the_windows_tests_to_every_cell(tmp_path: Path) -> Non
         *,
         quiet: bool,
         pytest_workers: str,
-        run_tests: Callable[[str | None], CellTests] | None = None,
+        run_tests: Callable[[str | None, Path], CellTests] | None = None,
     ) -> _matrix.CellResult:
         assert run_tests is not None
-        return _matrix.CellResult(minor, minor, _matrix.windows_outcome(run_tests(minor)).status)
+        return _matrix.CellResult(minor, minor, _matrix.windows_outcome(run_tests(minor, _dir)).status)
 
     def prepare(_dir: Path, _minors: list[str], *, quiet: bool) -> None:
         return
@@ -402,17 +410,10 @@ def test_the_integration_command_uses_the_action_that_knows_windows_only_project
 
 
 @pytest.mark.os_agnostic
-def test_a_matrix_cell_refuses_the_skip_that_would_leave_no_test_run(tmp_path: Path) -> None:
-    runner = _Runner()
-    ctx = _ctx(_with_venv(_project(tmp_path, _WINDOWS_ONLY)), _config(tmp_path), env={SKIP_ENV: "1"})
-    cells = windows_cell_tests(ctx, runner=runner, probe=_Probe(_COV), on_windows=False)
-    assert cells is not None
-
-    answer = cells("3.15")
-
-    assert answer.code == GateExit.CANNOT_RUN
-    assert SKIP_ENV in answer.output
-    assert not runner.requests
+def test_the_matrix_refuses_the_skip_that_would_leave_no_test_run(tmp_path: Path) -> None:
+    ctx = _ctx(_project(tmp_path, _WINDOWS_ONLY), _config(tmp_path), env={SKIP_ENV: "1"})
+    with pytest.raises(WindowsRefusedError, match=f"{SKIP_ENV}=1 is refused"):
+        windows_cell_tests(ctx, runner=_Runner(), on_windows=False)
 
 
 class _OverlapRunner(_Runner):
@@ -447,7 +448,7 @@ def test_matrix_cells_reach_the_windows_host_one_at_a_time(tmp_path: Path) -> No
     assert cells is not None
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        answers = list(pool.map(cells, ["3.14", "3.15"]))
+        answers = list(pool.map(cells, ["3.14", "3.15"], [tmp_path, tmp_path]))
 
     assert [answer.code for answer in answers] == [GateExit.PASSED, GateExit.PASSED]
     assert len(runner.requests) == 2
@@ -486,13 +487,16 @@ def test_e2e_a_cell_takes_the_windows_answer_and_never_runs_the_tests_here(
     """The test fails on this machine, so the cell passes only when nothing ran it here."""
     project = _real_project(tmp_path, classifiers=classifiers, body="def test_it() -> None:\n    assert False\n")
     asked: list[str | None] = []
+    runs_pytest: list[int] = []
 
-    def tests(python: str | None) -> CellTests:
+    def tests(python: str | None, interpreter: Path) -> CellTests:
         asked.append(python)
+        runs_pytest.append(subprocess.run([str(interpreter), "-c", "import cell_demo, pytest"], check=False).returncode)
         return CellTests(GateExit.PASSED, "")
 
     assert _matrix.main(project_dir=project, quiet=True, run_tests=tests) == 0
     assert asked == [asked_for]
+    assert runs_pytest == [0]
 
 
 @pytest.mark.os_agnostic
@@ -505,5 +509,209 @@ def test_e2e_test_all_without_a_windows_host_fails_and_names_the_section(
     """The test passes on this machine, so a green cell would mean it ran here."""
     project = _real_project(tmp_path, classifiers=_CLASSIFIER, body="def test_it() -> None:\n    assert True\n")
 
-    assert matrix_action(_ctx(project)) != 0
+    assert matrix_action(_ctx(project)) == GateExit.CANNOT_RUN
     assert "[windows]" in capsys.readouterr().err
+
+
+# --- a run that must never end up testing nowhere, or go on after Ctrl-C -------------------------
+
+
+def _overlaid(tmp_path: Path, overlay: str) -> list[Stage]:
+    """The ``make test`` stages of a Windows-only project with ``overlay`` applied."""
+    project = _add(_project(tmp_path, _WINDOWS_ONLY), f"[tool.bmk.pipelines.test]\n{overlay}\n")
+    stages = resolve_python_pipeline(project, "test")
+    assert stages is not None
+    return stages
+
+
+def _action(stages: list[Stage], name: str) -> object:
+    return next(stage.action for stage in stages if stage.name == name)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    "overlay",
+    ['remove = ["windows_tests"]', 'replace = [{ name = "windows_tests", order = 50, argv = ["true"] }]'],
+)
+def test_an_overlay_without_the_windows_stage_keeps_the_suite_here(tmp_path: Path, overlay: str) -> None:
+    assert not isinstance(_action(_overlaid(tmp_path, overlay), "pytest"), LocalTestsAction)
+
+
+@pytest.mark.os_agnostic
+def test_an_unrelated_overlay_still_leaves_the_suite_to_windows(tmp_path: Path) -> None:
+    assert isinstance(_action(_overlaid(tmp_path, 'remove = ["bandit"]'), "pytest"), LocalTestsAction)
+
+
+@pytest.mark.os_agnostic
+def test_the_suite_kept_here_really_runs_and_its_failure_counts(tmp_path: Path) -> None:
+    action = LocalTestsAction(lambda _ctx: [sys.executable, "-c", "raise SystemExit(1)"], on_windows=False)
+    ctx = _ctx(_project(tmp_path, _WINDOWS_ONLY))
+
+    assert action(ctx, CapturingSink()) == 0
+    assert action.kept_here()(ctx, CapturingSink()) == 1
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("env", [{}, {SKIP_ENV: "1"}])
+def test_on_windows_the_local_run_is_the_windows_run(tmp_path: Path, env: dict[str, str]) -> None:
+    """Without any [windows] config: this machine is the Windows host."""
+    runner = _Runner()
+    action = WindowsTestsAction(runner=runner, on_windows=True)
+    ctx = _ctx(_project(tmp_path, _WINDOWS_ONLY), env=env)
+
+    assert action(ctx, CapturingSink()) == GateExit.PASSED
+    assert runner.requests == []
+    # With its local stage gone, the Windows stage is the only test run again.
+    assert action.without_local_run()(ctx, CapturingSink()) == GateExit.CANNOT_RUN
+
+
+@pytest.mark.os_agnostic
+def test_an_overlay_without_the_local_stage_makes_the_windows_stage_run(tmp_path: Path) -> None:
+    stage = _action(_overlaid(tmp_path, 'remove = ["pytest"]'), "windows_tests")
+    assert isinstance(stage, WindowsTestsAction)
+    assert stage.needs_local_run is False
+    assert isinstance(original := _action(list(PIPELINES["test"]), "windows_tests"), WindowsTestsAction)
+    assert original.needs_local_run is True
+
+
+@pytest.mark.os_agnostic
+def test_a_cell_asks_its_own_interpreter_what_pytest_loads(tmp_path: Path) -> None:
+    """The project has no main venv here, as on a fresh clone; the cell's venv is the one that exists."""
+    runner = _Runner()
+    probe = _Probe(PytestPlugins(cov_loaded=True, project_markexpr="not destructive"))
+    ctx = _ctx(_project(tmp_path, _WINDOWS_ONLY), _config(tmp_path))
+    cells = windows_cell_tests(ctx, runner=runner, probe=probe, on_windows=False)
+    assert cells is not None
+
+    cells("3.15", tmp_path / "cell-python")
+
+    assert probe.asked == [str(tmp_path / "cell-python")]
+    args = runner.requests[0].pytest_args
+    assert args[args.index("-m") + 1] == "(not destructive) and not (integration)"
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("sources", ["[]", '["src/demo"]'])
+def test_the_floor_always_comes_with_something_to_measure(tmp_path: Path, sources: str) -> None:
+    runner = _Runner()
+    project = _add(_with_venv(_project(tmp_path, _WINDOWS_ONLY)), f"[tool.coverage.run]\nsource = {sources}\n")
+
+    _gate(runner, _COV)(_ctx(project, _config(tmp_path)), CapturingSink())
+
+    args = runner.requests[0].pytest_args
+    assert "--cov-fail-under=80" in args
+    assert [arg for arg in args if arg == "--cov" or arg.startswith("--cov=")]
+
+
+@pytest.mark.os_agnostic
+def test_a_floor_the_projects_own_no_cov_switches_off_is_refused(tmp_path: Path) -> None:
+    runner = _Runner()
+    sink = CapturingSink()
+    plugins = PytestPlugins(cov_loaded=True, project_no_cov=True)
+
+    code = _gate(runner, plugins)(_ctx(_with_venv(_project(tmp_path, _WINDOWS_ONLY)), _config(tmp_path)), sink)
+
+    assert code == GateExit.CANNOT_RUN
+    assert "--no-cov" in sink.getvalue()
+    assert runner.requests == []
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(("addopts", "expected"), [("--no-cov", True), ("-q", False)])
+def test_the_probe_sees_a_no_cov_in_addopts(tmp_path: Path, addopts: str, expected: bool) -> None:
+    (tmp_path / "pytest.ini").write_text(f"[pytest]\naddopts = {addopts}\n", encoding="utf-8")
+    plugins = probe_parallel(sys.executable, env={}, cwd=tmp_path)
+    assert plugins.answered
+    assert plugins.project_no_cov is expected
+
+
+@pytest.mark.os_agnostic
+def test_an_unanswered_probe_keeps_the_floor(tmp_path: Path) -> None:
+    """Without a venv here nobody knows about pytest-cov; pytest on the host then decides loudly."""
+    runner = _Runner()
+
+    _gate(runner, _NO_COV)(_ctx(_project(tmp_path, _WINDOWS_ONLY), _config(tmp_path)), CapturingSink())
+
+    assert "--cov-fail-under=80" in runner.requests[0].pytest_args
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("answer", [GateExit.PASSED, GateExit.TESTS_FAILED, GateExit.CANNOT_RUN])
+def test_only_a_windows_pass_is_recorded_for_a_release(
+    tmp_path: Path, answer: GateExit, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _project(tmp_path, _WINDOWS_ONLY)
+    manifest = project / "pyproject.toml"
+    declared = 'classifiers = ["Programming Language :: Python :: 3.15"]\n[tool.ci]'
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace("[tool.ci]", declared), encoding="utf-8")
+    identity = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+    for command in (["init", "-q"], ["add", "."], [*identity, "commit", "-q", "-m", "one"]):
+        subprocess.run(["git", "-C", str(project), *command], check=True)
+
+    def cell(_dir: Path, minor: str, **_options: object) -> _matrix.CellResult:
+        return _matrix.CellResult(minor, minor, _matrix.windows_outcome(CellTests(answer, "why\n")).status)
+
+    code = _matrix.main(project_dir=project, run_cell=cell, prepare_minors=lambda *_a, **_k: None, env={})
+
+    assert (code == 0) is (answer is GateExit.PASSED)
+    assert ("pass recorded" in capsys.readouterr().out) is (answer is GateExit.PASSED)
+
+
+class _InterruptedRunner(_Runner):
+    """Raises SIGINT in this process during its first run, once every cell is submitted."""
+
+    all_submitted = threading.Event()
+
+    def __call__(
+        self,
+        settings: WindowsSettings,
+        request: AgentRequest | BuildAgentRequest,
+        *,
+        password: str,
+        sink: OutputSink,
+    ) -> RemoteOutcome:
+        outcome = super().__call__(settings, request, password=password, sink=sink)
+        if len(self.requests) == 1:
+            assert self.all_submitted.wait(10)
+            os.kill(os.getpid(), signal.SIGINT)
+            deadline = time.monotonic() + 10
+            while not signals.interrupted() and time.monotonic() < deadline:
+                time.sleep(0.01)
+        return outcome
+
+
+@pytest.mark.os_posix
+def test_ctrl_c_starts_no_further_run_on_the_windows_host(tmp_path: Path) -> None:
+    runner = _InterruptedRunner()
+    ctx = _ctx(_project(tmp_path, _WINDOWS_ONLY), _config(tmp_path))
+    cells = windows_cell_tests(ctx, runner=runner, probe=_Probe(_COV), on_windows=False)
+    assert cells is not None
+    answers: list[CellTests] = []
+
+    def stage(ctx: StageContext, sink: OutputSink) -> int:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            running = [pool.submit(cells, minor, tmp_path) for minor in ("3.13", "3.14", "3.15")]
+            try:
+                runner.all_submitted.set()
+                for one in running:
+                    one.result()
+            finally:
+                answers.extend(one.result() for one in running)
+        return 0
+
+    with pytest.raises(SystemExit) as stopped:
+        run_pipeline([Stage("matrix", 10, stage)], ctx)
+
+    assert stopped.value.code == 128 + signal.SIGINT
+    assert len(runner.requests) == 1
+    assert sorted(answer.code for answer in answers) == [
+        GateExit.PASSED,
+        GateExit.CANNOT_RUN,
+        GateExit.CANNOT_RUN,
+    ]
+
+
+@pytest.mark.os_agnostic
+def test_a_new_pipeline_starts_uninterrupted() -> None:
+    with signals.install_signal_handlers():
+        assert not signals.interrupted()

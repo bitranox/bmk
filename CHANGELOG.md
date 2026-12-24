@@ -12,7 +12,9 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   `[windows]` host when bmk runs on another OS: `make test` runs its suite there and enforces its
   coverage floor, `make testintegration` runs there, and `make test-all` runs each declared Python's
   pytest there and its pyright here. Lint, security and type checks stay on this machine.
-  `BMK_SKIP_WINDOWS=1` is refused for such a project, since no test would run.
+  `BMK_SKIP_WINDOWS=1` is refused for such a project, since no test would run, and an overlay that
+  takes the `windows_tests` stage out keeps the suite on this machine. On Windows itself the tests run
+  locally only.
 
 ### Docs
 

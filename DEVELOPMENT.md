@@ -304,7 +304,7 @@ To publish a release:
 ## Codecov
 
 - `make test` generates `coverage.xml` (the name comes from `[tool.scripts.test]
-  .coverage-report-file`).
+  .coverage-report-file`). A project tested only on Windows gets none from it, only from `make codecov`.
 - `make codecov` (aliases `coverage`, `cov`) uploads it.
 - For private repos, set `CODECOV_TOKEN` (see `.env.example`) or export it in your shell. Public
   repos typically need no token.

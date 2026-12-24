@@ -95,6 +95,8 @@ locally before you push. Each cell runs the same pyright runs as `make test`'s p
 every OS listed in `[tool.ci].os` (the host only when the key is absent), honouring a pinned
 `pythonPlatform` and `pyrightconfig.<platform>.json` arms (see `docs/pipelines.md`), so a type
 error that shows only on one OS under one older Python is caught here too.
+A [Windows-only project](cli-reference.md#windows-only-projects) runs each cell's pytest on the Windows
+host instead, one version after another; its pyright still runs here, in parallel.
 Plain `make test` stays on the newest version only. With no classifier, `test-all` tests the
 default interpreter once and warns. A passing `test-all` on a clean work tree is recorded for the
 commit's tree, and `make release` refuses content without one (see `release` in
@@ -167,7 +169,7 @@ narrows what bandit scans and what coverage measures, and still reports success.
 |---|---|---|---|
 | `[tool.scripts.test].pytest-verbosity` | string | `"-v"` | Passed to pytest |
 | `[tool.scripts.test].exclude-markers` | string | `"integration"` | `make test` and every `make test-all` cell run pytest with `-m "not <value>"`, unless integration tests were explicitly requested. A single marker name, not a list. A `-m` the project's own addopts or `PYTEST_ADDOPTS` passes is kept: bmk sends `-m "(<project expr>) and not (<value>)"` |
-| `[tool.scripts.test].coverage-report-file` | string | `"coverage.xml"` | Where the XML report is written |
+| `[tool.scripts.test].coverage-report-file` | string | `"coverage.xml"` | Where the XML report is written (not for a Windows-only project: its coverage is measured on the Windows host) |
 | `[tool.scripts.test].src-path` | string | `"src"` | Prepended to `PYTHONPATH` for the test run |
 | `[tool.scripts.test].workers` | string or int | `"auto"` | pytest-xdist workers for `make test` and each `make test-all` cell; `1` runs the suite in one process. Takes effect only when the project's venv has pytest-xdist. See "Parallel tests" below |
 | `[tool.coverage.report].fail_under` | int | `80` | `coverage report --fail-under=<value>` |
@@ -262,7 +264,8 @@ dev = ["pytest", "pytest-cov", "pytest-xdist"]
 - **test-all shares the CPUs.** Its version cells already run side by side, so with `auto`
   each cell's pytest gets the CPU count divided by the number of cells running at once
   (at least 1). An explicit count is used as written in every cell. Cells do not need
-  pytest-cov.
+  pytest-cov. The cells of a Windows-only project run their tests one at a time on the Windows host,
+  so there `auto` is that host's CPU count.
 
 Before adding pytest-xdist to an existing project, look for tests that share something outside
 their own temp directory: a database, a port, a file in the repository, the working directory,

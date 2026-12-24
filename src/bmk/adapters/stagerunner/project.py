@@ -361,4 +361,5 @@ __all__ = [
     "pip_audit_ignore_flags",
     "pyright_platforms",
     "pyright_runs",
+    "windows_only",
 ]
