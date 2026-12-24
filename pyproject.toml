@@ -64,7 +64,7 @@ dependencies = [
                                    # 6.0.4 is the first release with cp315 Windows wheels.
                                    # 6.0.5 keeps only the last `<<` merge key of a mapping and
                                    # loses the rest with no error (yaml/pyyaml issue 1049)
-    "types-pyyaml>=6.0.12.20261215",  # stubs for the import above: pyright strict checks bmk's
+    "types-pyyaml>=6.0.12.20261216",  # stubs for the import above: pyright strict checks bmk's
                                    # own code in this same env, and bmk has no dev extra
 
     # --- invoked as tools, never imported ---------------------------------------------
