@@ -160,6 +160,11 @@ class _Ci(BaseModel):
     model_config = ConfigDict(frozen=True, extra="ignore")
 
     os: Annotated[tuple[PyrightPlatform, ...], BeforeValidator(_runner_platforms)] = ()
+    # The same key unreduced: `os` drops an entry naming no OS family, and a list with such an
+    # entry must not read as "Windows runners and nothing else".
+    os_entries: Annotated[tuple[object, ...] | None, BeforeValidator(_entries_as_written)] = Field(
+        default=(), validation_alias="os"
+    )
     free_threaded: Annotated[tuple[object, ...] | None, BeforeValidator(_entries_as_written)] = Field(
         default=(), validation_alias="free-threaded"
     )
@@ -245,6 +250,23 @@ def pyright_platforms(pyproject: Path) -> tuple[PyrightPlatform, ...]:
         ()
     """
     return _load(pyproject).tool.ci.os
+
+
+def windows_only(pyproject: Path) -> bool:
+    """Whether every runner in ``[tool.ci].os`` is a Windows runner, so the tests belong there alone.
+
+    False for an absent or empty list, and for a list holding any entry that names no OS family
+    (``self-hosted``): such an entry may be a Linux runner, and leaving out the local test run on a
+    guess would leave the project untested.
+
+    Example:
+        >>> windows_only(Path("does-not-exist/pyproject.toml"))
+        False
+    """
+    entries = _load(pyproject).tool.ci.os_entries
+    return bool(entries) and all(
+        isinstance(entry, str) and _runner_platform(entry) is PyrightPlatform.WINDOWS for entry in entries
+    )
 
 
 def _pinned_platform(project_dir: Path, pyproject_pyright: _PyrightConfig) -> PyrightPlatform | None:

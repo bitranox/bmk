@@ -28,7 +28,7 @@ from .venv import (
     venv_python,
     venv_sync_disabled,
 )
-from .windows.gate import WindowsTestsAction
+from .windows.gate import LocalTestsAction, WindowsTestsAction
 from .windows.ssh_runner import SshRemoteRunner
 
 if TYPE_CHECKING:
@@ -152,7 +152,8 @@ def deps_update_action(ctx: StageContext, sink: OutputSink) -> int:
 # the venv synced from it, the source the two ruff passes rewrite), so they run one at a time.
 # Every check after them only reads, so all of them share the order-40 batch. The Windows suite
 # runs last, alone, once every Linux check passed: it is the slowest gate and it reads the tree
-# the order-20/30 stages rewrote, so it must never overlap them (see windows/gate.py).
+# the order-20/30 stages rewrote, so it must never overlap them (see windows/gate.py). For a project
+# that lists only Windows runners it is the one test run: the pytest stage leaves the suite to it.
 _TEST_PIPELINE: tuple[Stage, ...] = (
     Stage("update_deps", 10, PipelineAction("deps_update")),
     Stage("uv_lock", 15, ToolAction(tools.uv_lock_argv)),
@@ -162,7 +163,7 @@ _TEST_PIPELINE: tuple[Stage, ...] = (
     Stage("lint_imports", 40, ToolAction(tools.lint_imports_argv)),
     Stage("pip_audit", 40, PipAuditAction(resolve_audit_python, tools.ensure_audit_pip_argv, tools.pip_audit_argv)),
     Stage("pyright", 40, ToolRunsAction(tools.pyright_argvs, first_alone=tools.pyright_may_install)),
-    Stage("pytest", 40, ToolAction(tools.pytest_cov_argv)),
+    Stage("pytest", 40, LocalTestsAction(tools.pytest_cov_argv)),
     Stage("ruff_format_check", 40, ToolAction(tools.ruff_format_check_argv)),
     Stage("ruff_lint", 40, ToolAction(tools.ruff_lint_argv)),
     Stage("psscriptanalyzer", 40, ToolAction(tools.psscriptanalyzer_argv)),

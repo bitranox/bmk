@@ -12,6 +12,9 @@ In ``make test`` the gate is the last stage, after every Linux check, and runs o
 line under ``BMK_SKIP_WINDOWS=1``, and a loud refusal when Windows is listed but bmk's ``[windows]``
 section is not configured. ``bmk test-windows`` runs it on request, whatever ``[tool.ci].os`` says.
 
+A project whose ``[tool.ci].os`` lists nothing but ``windows-*`` runners is not tested on this side at
+all (:class:`LocalTestsAction`), so this gate is its only test run and the skip is refused for it.
+
 The transport is a :class:`RemoteRunner`, injected: bmk's own suite drives the gate with a fake one
 and never opens an ssh connection.
 
@@ -33,6 +36,7 @@ from pydantic import BaseModel, ConfigDict
 from bmk.domain.enums import PyrightPlatform, ToolOutputFormat
 from bmk.domain.errors import RefusalError
 
+from ..actions import ToolAction
 from ..context import resolve_test_python
 from ..helpers._coverage import CoverageConfig
 from ..helpers._parallel import (
@@ -44,10 +48,11 @@ from ..helpers._parallel import (
     resolve_test_workers,
     xdist_args,
 )
-from ..project import pyright_platforms
+from ..project import pyright_platforms, windows_only
 from ..venv import desired_python_minor, sync_extras
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from ..model import StageContext
@@ -63,6 +68,7 @@ __all__ = [
     "BuildAgentRequest",
     "GateExit",
     "GateVerdict",
+    "LocalTestsAction",
     "RemoteOutcome",
     "RemoteRunner",
     "WindowsRefusedError",
@@ -234,6 +240,35 @@ def windows_listed(project_dir: Path) -> bool:
     return PyrightPlatform.WINDOWS in pyright_platforms(project_dir / "pyproject.toml")
 
 
+def _left_to_windows(ctx: StageContext, *, on_windows: bool) -> bool:
+    """Whether the Windows host is the only place this project's tests run.
+
+    Never when bmk itself runs on Windows: the local run is then the Windows run.
+    """
+    return not on_windows and windows_only(ctx.project_dir / "pyproject.toml")
+
+
+class LocalTestsAction(ToolAction):
+    """A test stage on this machine that a Windows-only project leaves to the Windows host.
+
+    Args:
+        build_argv: The command that runs the tests here.
+        on_windows: Whether bmk runs on Windows (injectable for tests).
+    """
+
+    def __init__(
+        self, build_argv: Callable[[StageContext], list[str]], *, on_windows: bool = sys.platform == "win32"
+    ) -> None:
+        super().__init__(build_argv)
+        self._on_windows = on_windows
+
+    def __call__(self, ctx: StageContext, sink: OutputSink) -> int:
+        if _left_to_windows(ctx, on_windows=self._on_windows):
+            sink.write("bmk: [tool.ci].os lists only windows runners: the tests run on the Windows host only\n")
+            return GateExit.PASSED
+        return super().__call__(ctx, sink)
+
+
 def share_relative_path(project_dir: Path, settings: WindowsSettings) -> str:
     """The project directory below the share root, as the Windows side spells it.
 
@@ -377,12 +412,12 @@ def verdict(outcome: RemoteOutcome, *, host: str) -> GateVerdict:
     return GateVerdict(GateExit.CANNOT_RUN, f"{cannot}: pytest exited {result.rc} (internal or usage error)")
 
 
-def _missing_config_line(config: WindowsConfig, *, standalone: bool) -> str:
-    """The one line naming the config to set (and, in ``make test``, the opt-out)."""
+def _missing_config_line(config: WindowsConfig, *, standalone: bool, skippable: bool) -> str:
+    """The one line naming the config to set (and, where ``make test`` accepts it, the opt-out)."""
     if config.problems:
         return f"bmk's [windows] config is refused: {'; '.join(config.problems)}"
     why = "bmk test-windows needs" if standalone else "[tool.ci].os lists a windows runner, so make test needs"
-    tail = "" if standalone else f", or skip the Windows tests for one run with {SKIP_ENV}=1"
+    tail = "" if standalone or not skippable else f", or skip the Windows tests for one run with {SKIP_ENV}=1"
     return f"{why} bmk's [windows] config: set {_CONFIG_KEYS} under [windows] in bmk's configuration{tail}"
 
 
@@ -398,25 +433,41 @@ class WindowsTestsAction:
         standalone: ``bmk test-windows`` - run whatever ``[tool.ci].os`` and ``BMK_SKIP_WINDOWS``
             say, and honour ``--fresh`` in the pipeline arguments.
         probe: Asks the project's pytest what it loads (injectable for tests).
+        on_windows: Whether bmk runs on Windows (injectable for tests).
     """
 
     def __init__(
-        self, *, runner: RemoteRunner, standalone: bool = False, probe: ParallelProbe = probe_parallel
+        self,
+        *,
+        runner: RemoteRunner,
+        standalone: bool = False,
+        probe: ParallelProbe = probe_parallel,
+        on_windows: bool = sys.platform == "win32",
     ) -> None:
         self._runner = runner
         self._standalone = standalone
         self._probe = probe
+        self._on_windows = on_windows
 
     def __call__(self, ctx: StageContext, sink: OutputSink) -> int:
+        only_run = _left_to_windows(ctx, on_windows=self._on_windows)
         if not self._standalone:
             if not windows_listed(ctx.project_dir):
                 return GateExit.PASSED
+            if _skip_requested(ctx) and only_run:
+                sink.write(
+                    f"Error: {SKIP_ENV}=1 is refused: [tool.ci].os lists only windows runners, "
+                    "so skipping them would run no test at all\n"
+                )
+                return GateExit.CANNOT_RUN
             if _skip_requested(ctx):
                 sys.stderr.write(f"bmk: Windows tests skipped ({SKIP_ENV}=1)\n")
                 return GateExit.PASSED
         settings = ctx.windows.settings
         if settings is None:
-            sink.write(f"Error: {_missing_config_line(ctx.windows, standalone=self._standalone)}\n")
+            sink.write(
+                f"Error: {_missing_config_line(ctx.windows, standalone=self._standalone, skippable=not only_run)}\n"
+            )
             return GateExit.CANNOT_RUN
         try:
             return self._run(ctx, settings, sink)
