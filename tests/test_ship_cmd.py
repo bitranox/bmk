@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import click
 import pytest
+from fakes import fake_of
 
 from bmk.adapters.cli.commands import ship_cmd
 from bmk.adapters.cli.commands.ship_cmd import GhRunEvent, find_run_id
@@ -246,12 +247,14 @@ def _wire_ship(
     gh: str | None,
     release_runs: bool,
     untested: str | None = None,
+    on_github: bool = True,
 ) -> None:
     """Replace every outside effect of run_ship with a recorder appending to ``order``.
 
     ``untested`` is what the release gate's check answers for the pushed content: None means a
     ``test-all`` pass is already recorded, so ship goes straight to the release.
     """
+    monkeypatch.setattr(ship_cmd, "releases_to_github", fake_of(ship_cmd.releases_to_github).returning(on_github))
     monkeypatch.setattr(ship_cmd.shutil, "which", _which(gh))
     monkeypatch.setattr("bmk.adapters.cli.commands.push_cmd.run_push", _record(order, "push"))
 
@@ -361,6 +364,64 @@ def test_run_ship_with_ci_but_no_gh_refuses_before_pushing(monkeypatch: pytest.M
         ship_cmd.run_ship((), "CI", "Release", run_ci=True)
     assert exited.value.exit_code == ExitCode.GENERAL_ERROR
     assert order == []
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("gh", ["/usr/bin/gh", None])
+def test_run_ship_off_github_ends_with_the_release_and_says_so(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, gh: str | None
+) -> None:
+    order: list[str] = []
+    _wire_ship(monkeypatch, order, gh=gh, release_runs=True, on_github=False)
+    ship_cmd.run_ship(("msg",), "CI", "Release", run_ci=False)
+    assert order == ["push", "release"]
+    assert [r.getMessage() for r in caplog.records if "not on GitHub" in r.getMessage()] == [
+        "The release remote is not on GitHub; no release workflow was watched. Check it on the server."
+    ]
+
+
+@pytest.mark.os_agnostic
+def test_run_ship_with_ci_off_github_refuses_before_pushing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    order: list[str] = []
+    _wire_ship(monkeypatch, order, gh="/usr/bin/gh", release_runs=True, on_github=False)
+    with click.Context(ship_cmd.cli_ship).scope(), pytest.raises(click.exceptions.Exit) as exited:
+        ship_cmd.run_ship((), "CI", "Release", run_ci=True)
+    assert exited.value.exit_code == ExitCode.GENERAL_ERROR
+    assert order == []
+    assert "not on GitHub; nothing was pushed" in caplog.text
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("origin", "upstream", "pyproject", "expected"),
+    [
+        ("git@github.com:acme/tool.git", None, "", True),
+        ("https://git.example.com/acme/tool.git", None, "", False),
+        (
+            "git@github.com:acme/tool.git",
+            "https://git.example.com/a/t",
+            '[tool.git]\ndefault-remote = "upstream"\n',
+            False,
+        ),
+        ("https://git.example.com/a/t", "git@github.com:a/t", '[tool.git]\ndefault-remote = "upstream"\n', True),
+    ],
+)
+def test_ship_judges_the_remote_the_release_pushes_to(
+    tmp_path: Path,
+    git_project: Callable[..., None],
+    origin: str,
+    upstream: str | None,
+    pyproject: str,
+    expected: bool,
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(pyproject, encoding="utf-8")
+    git_project("remote", "add", "origin", origin)
+    if upstream is not None:
+        git_project("remote", "add", "upstream", upstream)
+
+    assert ship_cmd.releases_to_github(tmp_path) is expected
 
 
 @pytest.mark.os_agnostic

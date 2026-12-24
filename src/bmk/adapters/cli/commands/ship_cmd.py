@@ -10,7 +10,7 @@ is what gates the release; GitHub CI does not run on a push. So ``ship``:
 3. ``test-all`` - only when no pass is recorded for the pushed content: ``release``
    refuses content no ``test-all`` run passed on, since ``make test`` checks the
    newest declared Python only. A failure stops ``ship`` before the tag.
-4. ``release`` - create the version tag and GitHub release.
+4. ``release`` - create the version tag and the release entry.
 5. Wait for the release workflow, but only when one of the repo's workflows named
    ``--release-workflow`` starts on a tag push or a release event (the public
    template's PyPI publish). A dispatch-only release workflow (the private
@@ -19,7 +19,9 @@ is what gates the release; GitHub CI does not run on a push. So ``ship``:
 The waits use the GitHub CLI (``gh``); a run is matched to the pushed commit so
 concurrent activity does not confuse it. Without ``gh``, ``ship`` still pushes
 and releases (``release`` needs no ``gh``) and says it did not watch the publish;
-``--ci`` without ``gh`` is refused before anything is pushed.
+``--ci`` without ``gh`` is refused before anything is pushed. For a remote that is not
+on GitHub gh is never asked: ``--ci`` is refused the same way, and ``ship`` ends with
+the release and says that no workflow was watched.
 
 Contents:
     * :func:`cli_ship` - Ship command.
@@ -42,7 +44,9 @@ import rich_click as click
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from ...stagerunner.helpers._release import release_remote
 from ...stagerunner.helpers._testall_record import untested_content
+from ...stagerunner.release_host.choose import is_github, remote_push_url
 from ..constants import CLICK_CONTEXT_SETTINGS
 from ..exit_codes import ExitCode
 from ..typed_click import argument, get_current_context, option
@@ -272,6 +276,11 @@ def workflow_runs_on_release(name: str, workflows_dir: Path) -> bool:
     return False
 
 
+def releases_to_github(project_dir: Path) -> bool:
+    """Whether the remote ``release`` pushes to is on GitHub, so gh can be asked about its runs."""
+    return is_github(remote_push_url(project_dir, release_remote(project_dir, ())))
+
+
 def _dispatch_and_gate_ci(ci_workflow: str, head_sha: str) -> None:
     """Start the CI workflow on the pushed branch and wait for that run.
 
@@ -305,6 +314,10 @@ def run_ship(message: tuple[str, ...], ci_workflow: str, release_workflow: str, 
     from .release_cmd import run_release  # noqa: PLC0415
     from .testall_cmd import run_test_all  # noqa: PLC0415
 
+    on_github = releases_to_github(Path.cwd())
+    if run_ci and not on_github:
+        logger.error("--ci dispatches a GitHub workflow, and the release remote is not on GitHub; nothing was pushed.")
+        get_current_context().exit(ExitCode.GENERAL_ERROR)
     has_gh = shutil.which("gh") is not None
     if run_ci and not has_gh:
         logger.error("--ci needs the gh CLI to dispatch and watch the CI run; nothing was pushed.")
@@ -321,6 +334,9 @@ def run_ship(message: tuple[str, ...], ci_workflow: str, release_workflow: str, 
         logger.info("Running test-all before the release: %s", untested)
         run_test_all()
     run_release(())
+    if not on_github:
+        logger.warning("The release remote is not on GitHub; no release workflow was watched. Check it on the server.")
+        return
     if not workflow_runs_on_release(release_workflow, _WORKFLOWS_DIR):
         logger.info("No %s workflow starts on the release tag; nothing to wait for.", release_workflow)
         return
@@ -348,11 +364,12 @@ def cli_ship(message: tuple[str, ...], run_ci: bool, ci_workflow: str, release_w
     """Push, release, and wait for the tag-triggered release workflow.
 
     Runs ``push`` (the local gate + commit + push), then ``test-all`` when no
-    pass is recorded for the pushed content, then ``release`` (tag + GitHub
-    release). The local gates are the release gate: GitHub CI is not waited for
+    pass is recorded for the pushed content, then ``release`` (tag + release
+    entry). The local gates are the release gate: GitHub CI is not waited for
     unless ``--ci`` asks for a dispatched run first. Afterwards ``ship`` waits for
     the release workflow when it starts on the tag (a PyPI publish) and skips the
-    wait when it runs only by hand. The waits need the GitHub CLI (``gh``).
+    wait when it runs only by hand. The waits need the GitHub CLI (``gh``) and a
+    remote on GitHub; for any other remote ``ship`` ends with the release.
 
     MESSAGE is the commit message (default: "chores").
 
@@ -396,6 +413,7 @@ __all__ = [
     "git_branch",
     "git_head",
     "release_triggers_from_text",
+    "releases_to_github",
     "run_ids",
     "run_ship",
     "watch_run",
