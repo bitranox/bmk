@@ -179,6 +179,10 @@ So a `make test` run can leave your files reformatted and auto-fixed, and your `
 dependency floors bumped, even when it passes. Stages sharing an order run in parallel; the run
 fails fast between order batches.
 
+When `[tool.ci].os` lists nothing but `windows-*` runners, the `pytest` stage runs nothing here and
+`windows_tests` runs the suite with its coverage floor; see
+[Windows-only projects](docs/cli-reference.md#windows-only-projects).
+
 In JSON mode - the default - a passing stage prints nothing and only failures produce output;
 dependency checking runs silently and Makefile version updates are auto-accepted. Use `--human` /
 `BMK_OUTPUT_FORMAT=text` for the full verbose stream.

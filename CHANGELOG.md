@@ -6,8 +6,17 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Added
+
+- A project whose `[tool.ci].os` lists nothing but `windows-*` runners is tested only on the
+  `[windows]` host when bmk runs on another OS: `make test` runs its suite there and enforces its
+  coverage floor, `make testintegration` runs there, and `make test-all` runs each declared Python's
+  pytest there and its pyright here. Lint, security and type checks stay on this machine.
+  `BMK_SKIP_WINDOWS=1` is refused for such a project, since no test would run.
+
 ### Docs
 
+- The `devops-bmk` skill: projects tested only on Windows.
 - The `devops-bmk` skill (plugin 3.40.6): `build-exe` without a table exits 78, the launcher name
   that breaks a standalone Nuitka build, a stopped gate and its Windows stage, releasing once
   without the project's own `rel` stages, and an advisory with no fixed release.

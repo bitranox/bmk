@@ -17,6 +17,13 @@ that names the step (config, ssh, share mapping, sync or timeout).
 - A project that lists Windows while no `[windows]` config exists fails with exit 2 naming the
   section. `BMK_SKIP_WINDOWS=1 make test` skips the stage for one run, and
   `BMK_SKIP_WINDOWS=1 make push` pushes without it; the Linux stages run as usual.
+- **A project tested only on Windows** lists nothing but `windows-*` runners in `[tool.ci].os`
+  (`os = ["windows-latest"]`). Run from Linux or macOS, `make test` then runs lint, security and type
+  checks here and pytest only on the Windows host, where the coverage floor is enforced too (a
+  `fail_under` above 0 needs pytest-cov in the `dev` extra). `make testintegration` runs there, and
+  `make test-all` runs each version's pytest there and its pyright here. `BMK_SKIP_WINDOWS=1` is
+  refused with exit 2, since no test would run. `make codecov` is unchanged and runs the suite here.
+  Needs bmk 3.41.0; an older one runs the suite on both machines.
 - `make push` runs it too, as part of its gate. `make test-windows` runs it alone, no Linux stage
   first, ignoring `[tool.ci].os` and the skip; `make test-windows FRESH=1` rebuilds the Windows
   venv first.

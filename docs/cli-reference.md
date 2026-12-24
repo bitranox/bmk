@@ -66,6 +66,9 @@ every Linux check, never beside one) runs the suite on the Windows host - see
 that stage with exit `2` and one line naming the section; `BMK_SKIP_WINDOWS=1` skips it for one run
 (one stderr line says so). Without a `windows-*` runner the stage does nothing.
 
+A project whose `[tool.ci].os` lists NOTHING BUT `windows-*` runners is tested only there - see
+[Windows-only projects](#windows-only-projects).
+
 ```bash
 bmk test
 bmk t
@@ -100,8 +103,9 @@ Runs never wait for each other. Two checkouts (two worktrees) have different sha
 different venvs. Runs of ONE checkout at the same time each take the first venv nobody is using -
 `<project>-<hash>`, then `<project>-<hash>.1`, `.2` - and say so in one line; a run alone reuses the
 first, warm one. A run holds its venv by keeping `<venv>.lock` open, so a killed run frees it at
-once. `--fresh` rebuilds the venv the run gets. Coverage is not measured on Windows (`--no-cov` when pytest-cov is loaded); the Linux run
-enforces the floor. pyright is not re-run: `make test` already type-checks every `[tool.ci].os`
+once. `--fresh` rebuilds the venv the run gets. Coverage is not measured on Windows (`--no-cov` when
+pytest-cov is loaded), because the Linux run enforces the floor; a
+[Windows-only project](#windows-only-projects) has no Linux run, so its floor is enforced here. pyright is not re-run: `make test` already type-checks every `[tool.ci].os`
 platform.
 
 This command runs the gate whatever `[tool.ci].os` says and ignores `BMK_SKIP_WINDOWS`. The whole
@@ -118,6 +122,30 @@ bmk test-windows
 bmk test-windows --fresh --human
 bmk --set windows.timeout_seconds=600 test-windows
 ```
+
+#### Windows-only projects
+
+A project is Windows-only when every entry of `[tool.ci].os` names a `windows-*` runner:
+
+```toml
+[tool.ci]
+os = ["windows-latest"]
+```
+
+An empty or missing list does not count, nor does one with a label that names no OS (`self-hosted`).
+When bmk runs on another OS, such a project's tests run on the `[windows]` host and nowhere else:
+
+| Command                | On this machine                                                    | On the Windows host                                                       |
+|------------------------|--------------------------------------------------------------------|---------------------------------------------------------------------------|
+| `make test`            | every check except pytest; the `pytest` stage says in one line why | the suite, with the project's coverage floor (`fail_under`)               |
+| `make testintegration` | nothing                                                            | the tests marked `integration`                                            |
+| `make test-all`        | pyright for each declared Python                                   | pytest for each declared Python, one version after another, own venv each |
+| `make codecov`         | unchanged: it runs the suite here to make its report               | nothing                                                                   |
+
+`BMK_SKIP_WINDOWS=1` is refused with exit `2`, because no test at all would run. The same exit comes
+from a missing `[windows]` config, and from a `fail_under` above 0 when the project's pytest does not
+load pytest-cov. In `test-all` those make the version's cell an ERROR, so no pass is recorded for
+`make release`. On Windows itself bmk runs the tests locally, as for any project.
 
 ---
 
@@ -203,6 +231,7 @@ Run integration tests only (tests marked `@pytest.mark.integration`) - the long-
 lane. The quick `make test` runs everything except `integration` (unit + `local_only`); see
 [DEVELOPMENT.md "Test Markers"](DEVELOPMENT.md#test-markers-and-what-each-command-runs) for how the
 `local_only` / `integration` / `os_*` markers and `[tool.scripts.test].exclude-markers` fit together.
+A [Windows-only project](#windows-only-projects) runs them on the Windows host.
 
 |                  |                                                                               |
 |------------------|-------------------------------------------------------------------------------|

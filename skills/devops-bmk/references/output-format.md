@@ -39,7 +39,8 @@ writes `bmk: Windows tests skipped (BMK_SKIP_WINDOWS=1)` on stderr), so a skippe
 that tested on Windows end with the same `{"result":"pass","stages":N,"scripts":M}`, and JSON mode
 prints no `Windows tests PASSED on <host>` line. To prove the Windows half ran, run the gate in
 text mode and require that line, or run `make test-windows` alone, whose verdict covers only the
-Windows run.
+Windows run. A project whose `[tool.ci].os` lists only Windows runners is the exception: bmk refuses
+the skip there, so its passing verdict includes the Windows run.
 
 **A stage missing from a failed run is not a stage that passed.** Order groups run one after
 another and the first group with a failure ends the run, so no stage of a LATER group ran at all.
