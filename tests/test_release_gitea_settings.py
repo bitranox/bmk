@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import getpass
 import os
 from itertools import combinations
 from pathlib import Path
@@ -243,7 +244,8 @@ def test_an_address_that_is_not_an_api_root_is_refused_without_quoting_it(url: s
         ("hunter2.txt", "must be an absolute path"),
         ("0123hunter2abcdef", "must be an absolute path"),
         ("0123hunter2/abcdef+==", "must be an absolute path"),
-        ("~hunter2", "home directory"),
+        ("~hunter2", "must be an absolute path"),
+        (f"~{getpass.getuser()}", "must be an absolute path"),
         ("/hunter2", "folder that does not exist"),
         ("/hunter2/abc+==", "folder that does not exist"),
         ("~/hunter2/abc+==", "folder that does not exist"),
@@ -257,6 +259,7 @@ def test_text_that_is_no_path_is_refused_without_quoting_it(pasted: str, said: s
 
     assert parsed.servers == {}
     assert parsed.problems["forge"][0].startswith("gitea.forge.token_file: ")
+    assert pasted.strip() not in parsed.model_dump_json()
     assert "hunter2" not in parsed.model_dump_json()
     if os.name == "posix":  # Windows calls a path without a drive relative
         assert said in parsed.problems["forge"][0]

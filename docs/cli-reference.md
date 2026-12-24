@@ -411,7 +411,7 @@ api_url = "https://git.example.com/api/v1"
 token_file = "~/.credentials/gitea-token"
 ```
 
-`token_file` is an absolute path, or one starting with `~`, in a folder that exists. Anything else
+`token_file` is an absolute path, or one starting with `~/`, in a folder that exists. Anything else
 is refused with a message that names the setting and not its value, because the value may be the
 token itself, pasted in place of its path.
 

@@ -88,15 +88,16 @@ class GiteaServer(BaseModel):
         The usual mistake is the token itself in place of its path, so nothing is a path only
         because it looks like one: it is absolute AND the folder it names exists. The root folder
         does not count, since a token may start with a slash; there the file itself has to exist.
+        ``~name`` is refused: Windows turns any name into a folder beside the own home directory.
         The refused value is never quoted.
         """
         try:
-            expanded = value.expanduser()
+            expanded = value.expanduser() if value.parts[:1] == ("~",) else value
         except RuntimeError:
-            msg = "names a home directory this account does not have"
+            msg = "starts with ~, and this account has no home directory"
             raise ValueError(msg) from None
         if not expanded.is_absolute():  # a relative path would be read from the project being released
-            msg = 'must be an absolute path or start with "~" (the path of the token file, not the token)'
+            msg = 'must be an absolute path or start with "~/" (the path of the token file, not the token)'
             raise ValueError(msg)
         folder = expanded.parent
         if not _answers_yes(expanded.is_file) and (folder == folder.parent or not _answers_yes(folder.is_dir)):
