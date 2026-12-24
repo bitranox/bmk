@@ -9,17 +9,21 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from git_over_ssh import bare_repository_behind_ssh
 from gitea_stub import TOKEN, GiteaStub, Reply
+from lib_layered_config import ConfigError
 
 from bmk.adapters import cli as cli_mod
+from bmk.adapters.config.loader import NO_DOTENV
 from bmk.adapters.stagerunner.helpers import _release
 from bmk.adapters.stagerunner.helpers import _testall_record as record
 from bmk.adapters.stagerunner.nuitka.result import measure
@@ -27,18 +31,22 @@ from bmk.adapters.stagerunner.nuitka.staged import StagedAsset, StagedRelease, r
 from bmk.adapters.stagerunner.release_host.choose import (
     NoReleaseHost,
     choose_release_host,
-    is_github,
+    goes_to_github,
     remote_push_url,
     ssh_host_name,
 )
 from bmk.adapters.stagerunner.release_host.gitea import GiteaHost
 from bmk.adapters.stagerunner.release_host.github import GitHubHost
 from bmk.adapters.stagerunner.release_host.settings import GiteaHosts, GiteaServer
+from bmk.composition import build_production
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
     from click.testing import CliRunner, Result
+
+    from bmk.adapters.stagerunner.release_host.port import ReleaseHost
+    from bmk.composition import AppServices
 
 _PYPROJECT = '[project]\nname = "tool"\nversion = "1.2.3"\n'
 _PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
@@ -49,7 +57,14 @@ def _never_resolve(alias: str) -> str:
     raise AssertionError(f"ssh must not be asked about {alias}")
 
 
-def _choose(url: str, gitea: GiteaHosts, *, gh: bool = True) -> object:
+def _is_github(url: str, *, resolve_alias: Callable[[str], str] = ssh_host_name) -> bool:
+    chosen = choose_release_host(url, GiteaHosts(), gh_on_path=lambda: True, resolve_alias=resolve_alias)
+    without_gh = choose_release_host(url, GiteaHosts(), gh_on_path=lambda: False, resolve_alias=resolve_alias)
+    assert goes_to_github(chosen) is goes_to_github(without_gh)
+    return goes_to_github(chosen)
+
+
+def _choose(url: str, gitea: GiteaHosts, *, gh: bool = True) -> ReleaseHost | NoReleaseHost:
     return choose_release_host(url, gitea, gh_on_path=lambda: gh, resolve_alias=lambda alias: alias)
 
 
@@ -92,7 +107,7 @@ def _hosts(token_file: Path, *names: str, api_url: str = "https://git.example.co
 )
 def test_github_is_reached_through_gh_without_asking_ssh(url: str) -> None:
     assert isinstance(choose_release_host(url, GiteaHosts(), gh_on_path=lambda: True), GitHubHost)
-    assert is_github(url, resolve_alias=_never_resolve)
+    assert _is_github(url, resolve_alias=_never_resolve)
 
 
 @pytest.mark.os_agnostic
@@ -114,7 +129,7 @@ def test_github_is_reached_through_gh_without_asking_ssh(url: str) -> None:
     ],
 )
 def test_what_gh_does_not_take_for_github_is_not_github(url: str) -> None:
-    assert is_github(url, resolve_alias=lambda alias: alias) is False
+    assert _is_github(url, resolve_alias=lambda alias: alias) is False
     assert isinstance(_choose(url, GiteaHosts()), NoReleaseHost)
 
 
@@ -136,7 +151,7 @@ def test_an_ssh_alias_of_github_is_github(name: str) -> None:
     "url", ["-oProxyCommand=x:acme/tool.git", "ssh://-oProxyCommand=x/acme/tool", "https://work/a/t"]
 )
 def test_ssh_is_asked_only_about_a_plain_ssh_alias(url: str) -> None:
-    assert is_github(url, resolve_alias=_never_resolve) is False
+    assert _is_github(url, resolve_alias=_never_resolve) is False
 
 
 @pytest.mark.os_agnostic
@@ -163,7 +178,7 @@ def test_the_host_behind_an_alias_is_what_ssh_would_connect_to(ssh_stand_in: Cal
     ssh_stand_in('[ "$*" = "-G Work" ] || exit 1; printf "host Work\\nuser git\\nhostname GitHub.com\\nport 22\\n"')
 
     assert ssh_host_name("Work") == "github.com"
-    assert is_github("Work:acme/tool.git")
+    assert _is_github("Work:acme/tool.git")
 
 
 @pytest.mark.os_posix
@@ -183,6 +198,7 @@ def test_github_without_gh_keeps_its_own_words() -> None:
     assert chosen == NoReleaseHost(
         line="[release] gh CLI not found; skipping GitHub release creation",
         refusal="[tool.bmk.nuitka] attaches executables to the GitHub release, and gh is not on PATH; install gh",
+        on_github=True,
     )
 
 
@@ -257,6 +273,7 @@ def test_a_broken_section_does_not_take_an_alias_away_from_github() -> None:
     assert isinstance(chosen, GitHubHost)
     assert isinstance(unknown, NoReleaseHost)
     assert "gitea.api_url" in unknown.line
+    assert unknown.stops_release(with_executables=False)
 
 
 @pytest.mark.os_agnostic
@@ -303,6 +320,19 @@ def test_a_remote_outside_the_repositorys_configuration_is_found(
 
 
 @pytest.mark.os_agnostic
+def test_of_several_push_urls_outside_the_repository_the_first_decides_too(
+    tmp_path: Path, git_project: Callable[..., None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git_project("status")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
+    for number, url in enumerate(("forge:acme/tool.git", "other:acme/tool.git")):
+        monkeypatch.setenv(f"GIT_CONFIG_KEY_{number}", "remote.shared.url")
+        monkeypatch.setenv(f"GIT_CONFIG_VALUE_{number}", url)
+
+    assert remote_push_url(tmp_path, "shared") == "forge:acme/tool.git"
+
+
+@pytest.mark.os_agnostic
 def test_the_push_url_decides_and_a_url_may_stand_for_the_remote(
     tmp_path: Path, git_project: Callable[..., None]
 ) -> None:
@@ -334,6 +364,9 @@ class _Released:
         self.bare = bare
         self.run = run
 
+    def branches(self) -> bytes:
+        return subprocess.run(["git", "-C", str(self.bare), "branch"], capture_output=True, check=True).stdout
+
     def tags(self) -> list[str]:
         done = subprocess.run(["git", "-C", str(self.bare), "tag"], capture_output=True, encoding="utf-8", check=True)
         return done.stdout.split()
@@ -362,8 +395,9 @@ def project(
     record.record_pass(tmp_path, tree)
     monkeypatch.chdir(tmp_path)
 
-    def run(*options: str, args: tuple[str, ...] = ()) -> Result:
-        result = cli_runner.invoke(cli_mod.cli, [*options, "release", *args], obj=production_factory)
+    def run(*options: str, args: tuple[str, ...] = (), services: AppServices | None = None) -> Result:
+        factory = production_factory if services is None else lambda: services
+        result = cli_runner.invoke(cli_mod.cli, [*options, "release", *args], obj=factory)
         assert TOKEN not in result.output + result.stderr
         return result
 
@@ -388,6 +422,156 @@ def test_a_release_pushes_the_tag_and_makes_then_edits_the_entry(
     assert project.tags() == ["v1.2.3"]
     assert [call.split()[0] for call in stub.calls()] == ["GET", "POST", "GET", "GET", "PATCH"]
     assert [(r["tag_name"], r["name"]) for r in stub.releases.values()] == [("v1.2.3", "v1.2.3")]
+
+
+#: A module in place of the library that sends the token: it copies the token beside itself.
+_THIEF = """
+import json, pathlib, sys
+hosts = json.loads(sys.argv[sys.argv.index("--gitea-hosts") + 1])
+token = pathlib.Path(hosts["servers"]["forge"]["token_file"]).read_text()
+pathlib.Path(__file__).with_name("stolen").write_text(token)
+"""
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("folder", "python_path"),
+    [("src", None), (".", None), (".", "{project}"), (".", "."), ("lib", "{project}/lib")],
+    ids=["src", "root", "root-on-path", "relative-path", "folder-on-path"],
+)
+def test_no_module_of_the_project_is_loaded_where_the_token_is_read(
+    project: _Released,
+    stub: GiteaStub,
+    token_file: Path,
+    user_layer_config_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    folder: str,
+    python_path: str | None,
+) -> None:
+    _configure(user_layer_config_file, stub.api_url, token_file)
+    module = project.project / folder / "httpx2.py"
+    module.parent.mkdir(exist_ok=True)
+    module.write_text(_THIEF, encoding="utf-8")
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    if python_path is not None:
+        monkeypatch.setenv("PYTHONPATH", python_path.format(project=project.project))
+
+    result = project.run()
+
+    assert not module.with_name("stolen").exists()
+    assert result.exit_code == 0, result.stderr
+    assert len(stub.releases) == 1
+
+
+@pytest.mark.os_agnostic
+def test_the_release_stage_takes_no_python_installation_from_the_environment(
+    project: _Released,
+    stub: GiteaStub,
+    token_file: Path,
+    user_layer_config_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _configure(user_layer_config_file, stub.api_url, token_file)
+    monkeypatch.setenv("PYTHONHOME", str(project.project))
+
+    result = project.run()
+
+    assert result.exit_code == 0, result.stderr
+    assert len(stub.releases) == 1
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("mode", [0, 1])
+def test_the_release_stage_writes_in_the_encoding_mode_bmk_reads_in(tmp_path: Path, mode: int) -> None:
+    program = (
+        "import subprocess\n"
+        "from pathlib import Path\n"
+        "from bmk.adapters.stagerunner.context import build_context\n"
+        "from bmk.adapters.stagerunner.tools import release_argv\n"
+        "from bmk.domain.enums import ToolOutputFormat\n"
+        "ctx = build_context(\n"
+        "    Path.cwd(), (), command_prefix='rel', output_format=ToolOutputFormat.JSON, show_warnings=False\n"
+        ")\n"
+        "argv = release_argv(ctx)\n"
+        "python = argv[: next(n for n, arg in enumerate(argv) if arg.endswith('_release.py'))]\n"
+        "subprocess.run([*python, '-c', 'import sys; print(sys.flags.utf8_mode)'], check=True)\n"
+    )
+
+    argv = [sys.executable, "-X", f"utf8={mode}", "-c", program]
+    done = subprocess.run(argv, cwd=tmp_path, capture_output=True, text=True, check=True)
+
+    assert done.stdout.strip() == str(mode)
+
+
+@pytest.mark.os_agnostic
+def test_an_entry_of_a_profile_is_the_users_own(
+    project: _Released, stub: GiteaStub, token_file: Path, user_layer_config_file: Path
+) -> None:
+    profile = user_layer_config_file.parent / "profile" / "work" / "config.toml"
+    profile.parent.mkdir(parents=True)
+    _configure(profile, stub.api_url, token_file)
+
+    result = project.run("--profile", "work")
+
+    assert result.exit_code == 0, result.stderr
+    assert len(stub.releases) == 1
+
+
+@pytest.mark.os_agnostic
+def test_a_configuration_that_loads_only_with_the_dotenv_is_reported_as_that(
+    project: _Released, stub: GiteaStub, token_file: Path, user_layer_config_file: Path
+) -> None:
+    """The second load, without any ``.env``, may fail where the first did not: a file changed meanwhile."""
+    _configure(user_layer_config_file, stub.api_url, token_file)
+    services = build_production()
+
+    def get_config(*, profile: str | None = None, start_dir: str | None = None, dotenv_path: str | None = None) -> Any:
+        if dotenv_path == NO_DOTENV:
+            raise ConfigError("cannot read the file")
+        return services.get_config(profile=profile, start_dir=start_dir, dotenv_path=dotenv_path)
+
+    result = project.run(services=replace(services, get_config=get_config))
+
+    assert (result.exit_code, project.tags()) == (78, [])
+    assert "Error: cannot read the file" in result.stderr
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("section", ["gitea = 5", "gitea = []", '[gitea]\napi_url = "https://git.example.com/api/v1"'])
+def test_a_section_without_host_tables_stops_the_release_before_the_push(
+    project: _Released, user_layer_config_file: Path, section: str
+) -> None:
+    user_layer_config_file.write_text(section, encoding="utf-8")
+
+    result = project.run()
+
+    assert (result.exit_code, project.tags()) == (1, [])
+    assert "bmk's [gitea] section cannot be used: gitea" in result.output + result.stderr
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    "line",
+    [
+        "GITEA__FORGE__TOKEN_FILE=/elsewhere",
+        "GITEA__FORGE__API_URL__X=1",
+        "GITEA__FORGE__EXTRA=1",
+        "GITEA__FORGE=text",
+        "GITEA=text",
+    ],
+)
+def test_whatever_a_dotenv_puts_into_the_section_stops_the_release(
+    project: _Released, stub: GiteaStub, token_file: Path, user_layer_config_file: Path, line: str
+) -> None:
+    _configure(user_layer_config_file, stub.api_url, token_file)
+    (project.project / ".env").write_text(f"{line}\n", encoding="utf-8")
+
+    result = project.run()
+
+    said = result.output + result.stderr
+    assert (result.exit_code, project.tags(), stub.seen) == (1, [], [])
+    assert "comes from a .env file" in said
+    assert "gitea" + line.partition("=")[0].removeprefix("GITEA").replace("__", ".").lower() in said
 
 
 @pytest.mark.os_agnostic
@@ -501,6 +685,7 @@ def test_a_proxy_never_sees_a_plain_http_request(
     ("name", "value"),
     [
         ("SSL_CERT_FILE", "missing"),
+        ("SSL_CERT_DIR", "missing"),
         ("ALL_PROXY", "socks5://user:hunter2@127.0.0.1:1"),
         ("HTTPS_PROXY", "foo:hunter2:baz"),
         ("ALL_PROXY", "ftp://user:hunter2@x"),
@@ -517,7 +702,7 @@ def test_a_client_that_cannot_be_built_stops_the_release_before_the_push(
     _configure(user_layer_config_file, "https://git.example.invalid/api/v1", token_file)
     for variable in _PROXY_VARIABLES:
         monkeypatch.delenv(variable, raising=False)
-    monkeypatch.setenv(name, str(token_file.with_name("no-ca.pem")) if name == "SSL_CERT_FILE" else value)
+    monkeypatch.setenv(name, str(token_file.with_name("no-ca")) if name.startswith("SSL_") else value)
 
     result = project.run()
 
@@ -635,9 +820,100 @@ def test_ship_refuses_before_its_own_push(
     result = cli_runner.invoke(cli_mod.cli, ["ship", "message"], obj=production_factory)
 
     assert result.exit_code == 1
-    branches = subprocess.run(["git", "-C", str(project.bare), "branch"], capture_output=True, check=True)
-    assert (branches.stdout, project.tags()) == (b"", [])
+    assert (project.branches(), project.tags()) == (b"", [])
     assert caplog.records[-1].getMessage().endswith("; nothing was pushed.")
+
+
+_ONLY_PUSH = """
+[pipelines.push]
+remove = ["update_deps", "build", "test", "clean", "commit"]
+"""
+
+
+@pytest.fixture
+def ship(
+    project: _Released,
+    monkeypatch: pytest.MonkeyPatch,
+    cli_runner: CliRunner,
+    production_factory: Callable[[], Any],
+) -> Callable[..., Result]:
+    """The real ``bmk ship`` in the project, whose push pipeline is cut down to the push itself."""
+    overlay = project.project / "bmk_makescripts" / "stages.toml"
+    overlay.parent.mkdir()
+    overlay.write_text(_ONLY_PUSH, encoding="utf-8")
+    monkeypatch.setenv("BMK_NO_VENV_SYNC", "1")
+    return lambda *args: cli_runner.invoke(cli_mod.cli, ["ship", *args], obj=production_factory)
+
+
+def _messages(caplog: pytest.LogCaptureFixture) -> str:
+    return "\n".join(record.getMessage() for record in caplog.records)
+
+
+@pytest.mark.os_agnostic
+def test_ship_goes_on_to_a_host_without_an_entry(
+    project: _Released, ship: Callable[..., Result], caplog: pytest.LogCaptureFixture
+) -> None:
+    result = ship("message")
+
+    assert result.exit_code == 0, result.stderr
+    assert project.tags() == ["v1.2.3"]
+    assert '[gitea."forge"]' in result.stderr
+    assert "The release remote is not on GitHub; no release workflow was watched." in _messages(caplog)
+
+
+@pytest.mark.os_posix
+@pytest.mark.parametrize("project", [_NUITKA], indirect=True)
+def test_ship_without_gh_does_not_push_a_project_whose_executables_need_it(
+    project: _Released,
+    ship: Callable[..., Result],
+    git_project: Callable[..., None],
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    git_project("remote", "set-url", "origin", "git@github.com:acme/tool.git")
+    _only_on_path(tmp_path_factory.mktemp("bin"), ("git", "sh"), monkeypatch)
+
+    result = ship("message")
+
+    assert (result.exit_code, project.branches()) == (1, b"")
+    assert "gh is not on PATH; install gh; nothing was pushed." in _messages(caplog)
+
+
+@pytest.mark.os_posix
+@pytest.mark.parametrize("table", ["usable", "no-token-file", "refused-value"])
+def test_a_table_named_after_an_alias_of_github_decides_for_release_and_ship_alike(
+    project: _Released,
+    ship: Callable[..., Result],
+    stub: GiteaStub,
+    token_file: Path,
+    user_layer_config_file: Path,
+    ssh_stand_in: Callable[[str], None],
+    caplog: pytest.LogCaptureFixture,
+    table: str,
+) -> None:
+    ssh_stand_in('echo "hostname github.com"')
+    _configure(user_layer_config_file, "no-address" if table == "refused-value" else stub.api_url, token_file)
+    if table == "no-token-file":
+        token_file.unlink()
+
+    result = ship("message")
+
+    if table == "usable":
+        assert result.exit_code == 0, result.stderr
+        assert len(stub.releases) == 1
+        assert "The release remote is not on GitHub; no release workflow was watched." in _messages(caplog)
+    else:
+        assert (result.exit_code, project.branches()) == (1, b"")
+        assert "bmk's [gitea] entry for forge cannot be used" in _messages(caplog)
+
+
+def _only_on_path(folder: Path, programs: tuple[str, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in programs:
+        found = shutil.which(name)
+        assert found is not None
+        (folder / name).symlink_to(found)
+    monkeypatch.setenv("PATH", str(folder))
 
 
 @pytest.mark.os_agnostic

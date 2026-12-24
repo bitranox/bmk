@@ -64,17 +64,28 @@ _ELSEWHERE = "https://elsewhere.example.com/api/v1"
         ({"forge": _OWN, "FORGE": {"api_url": _ELSEWHERE}}, "gitea.FORGE.api_url: comes from a .env file"),
         ({"forge": {**_OWN, "timeout": 1}}, "gitea.forge.timeout: comes from a .env file"),
         ({"forge": "text"}, "gitea.forge: comes from a .env file"),
-        ({}, "gitea.forge.api_url: a .env file puts something else in its place"),
-        ("text", "gitea.forge.api_url: a .env file puts something else in its place"),
-        (None, "gitea.forge.api_url: a .env file puts something else in its place"),
     ],
-    ids=["address", "token", "case", "new-key", "table", "emptied", "section", "null"],
+    ids=["address", "token", "case", "new-key", "table"],
 )
 def test_whatever_a_dotenv_changes_makes_the_entry_unusable(merged: object, line: str) -> None:
     parsed = parse_gitea_hosts(merged, without_dotenv={"forge": _OWN})
 
     assert parsed.servers == {}
     assert line in "; ".join(parsed.problems["forge"])
+
+
+def test_a_dotenv_that_replaces_the_section_leaves_no_entry() -> None:
+    parsed = parse_gitea_hosts("text", without_dotenv={"forge": _OWN})
+
+    assert parsed.servers == {}
+    assert parsed.section_problems == ("gitea: comes from a .env file; set it in the user or host configuration",)
+
+
+def test_an_unknown_table_of_a_quoted_host_is_not_taken_for_a_missing_quote() -> None:
+    parsed = _parse({**_OWN, "limits": {"total": 5}}, name="git.example.com")
+
+    assert parsed.servers == {}
+    assert "gitea.git.example.com.limits: unknown key" in parsed.problems["git.example.com"][0]
 
 
 def test_a_dotenv_that_changes_nothing_or_another_host_leaves_the_entry_alone() -> None:
@@ -249,6 +260,7 @@ def test_an_address_that_is_not_an_api_root_is_refused_without_quoting_it(url: s
         ("/hunter2", "folder that does not exist"),
         ("/hunter2/abc+==", "folder that does not exist"),
         ("~/hunter2/abc+==", "folder that does not exist"),
+        ("/" + "hunter2" * 50, "folder that does not exist"),
         ("hunter2\n", "must be an absolute path"),
     ],
 )

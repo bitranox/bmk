@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 import traceback
 import tracemalloc
 from typing import TYPE_CHECKING
 
+import certifi
 import httpx2
 import pytest
 from gitea_stub import TOKEN, GiteaStub, Reply, Trickle
@@ -419,6 +421,8 @@ def test_an_https_request_goes_through_the_users_proxy_without_showing_it_the_to
     [
         ("SSL_CERT_FILE", "no-such-file.pem", "the CA certificates of SSL_CERT_FILE or SSL_CERT_DIR cannot be used"),
         ("SSL_CERT_FILE", "token", "the CA certificates of SSL_CERT_FILE or SSL_CERT_DIR cannot be used"),
+        ("SSL_CERT_DIR", "no-such-folder", "the CA certificates of SSL_CERT_FILE or SSL_CERT_DIR cannot be used"),
+        ("SSL_CERT_DIR", "token", "the CA certificates of SSL_CERT_FILE or SSL_CERT_DIR cannot be used"),
         ("ALL_PROXY", "socks5://user:hunter2@127.0.0.1:1", "a SOCKS proxy is not supported"),
         ("HTTPS_PROXY", "foo:hunter2:baz", "a proxy variable holds no usable"),
         ("ALL_PROXY", "ftp://user:hunter2@proxy", "a proxy variable holds no usable"),
@@ -427,7 +431,7 @@ def test_an_https_request_goes_through_the_users_proxy_without_showing_it_the_to
 def test_settings_that_allow_no_client_are_found_without_a_request_and_not_quoted(
     token_file: Path, monkeypatch: pytest.MonkeyPatch, name: str, value: str, said: str
 ) -> None:
-    monkeypatch.setenv(name, str(token_file.with_name(value)) if name == "SSL_CERT_FILE" else value)
+    monkeypatch.setenv(name, str(token_file.with_name(value)) if name.startswith("SSL_") else value)
 
     with pytest.raises(ReleaseHostError) as caught:
         _https_host(token_file).check_usable()
@@ -438,12 +442,40 @@ def test_settings_that_allow_no_client_are_found_without_a_request_and_not_quote
     assert said in _refusal(lambda: _https_host(token_file).release_exists(_TAG))
 
 
-def test_ca_settings_do_not_matter_to_a_plain_http_server(
-    host: GiteaHost, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def test_a_socks_proxy_stops_the_release_even_for_a_server_no_proxy_exempts(
+    token_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "missing.pem"))
+    monkeypatch.setenv("ALL_PROXY", "socks5://127.0.0.1:1")
+    monkeypatch.setenv("NO_PROXY", "git.example.invalid")
+
+    with pytest.raises(ReleaseHostError, match="a SOCKS proxy is not supported"):
+        _https_host(token_file).check_usable()
+
+
+@pytest.mark.parametrize("name", ["SSL_CERT_FILE", "SSL_CERT_DIR"])
+def test_ca_settings_do_not_matter_to_a_plain_http_server(
+    host: GiteaHost, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str
+) -> None:
+    monkeypatch.setenv(name, str(tmp_path / "missing"))
 
     host.check_usable()
+
+
+def test_one_folder_of_the_ca_folders_is_enough(
+    token_file: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("SSL_CERT_DIR", os.pathsep.join([str(tmp_path / "missing"), str(tmp_path)]))
+
+    _https_host(token_file).check_usable()
+
+
+def test_ca_folders_do_not_matter_beside_a_ca_file(
+    token_file: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("SSL_CERT_FILE", certifi.where())
+    monkeypatch.setenv("SSL_CERT_DIR", str(tmp_path / "missing"))
+
+    _https_host(token_file).check_usable()
 
 
 # ---------------------------------------------------------------------------

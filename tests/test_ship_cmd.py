@@ -12,6 +12,9 @@ from fakes import fake_of
 from bmk.adapters.cli.commands import ship_cmd
 from bmk.adapters.cli.commands.ship_cmd import GhRunEvent, find_run_id
 from bmk.adapters.cli.exit_codes import ExitCode
+from bmk.adapters.stagerunner.release_host.choose import NoReleaseHost, goes_to_github
+from bmk.adapters.stagerunner.release_host.github import GitHubHost
+from bmk.adapters.stagerunner.release_host.settings import GiteaHosts
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -254,8 +257,8 @@ def _wire_ship(
     ``untested`` is what the release gate's check answers for the pushed content: None means a
     ``test-all`` pass is already recorded, so ship goes straight to the release.
     """
-    monkeypatch.setattr(ship_cmd, "releases_to_github", fake_of(ship_cmd.releases_to_github).returning(on_github))
-    monkeypatch.setattr(ship_cmd, "release_problem", fake_of(ship_cmd.release_problem).returning(None))
+    server = GitHubHost() if on_github else NoReleaseHost(line="", refusal="")
+    monkeypatch.setattr(ship_cmd, "release_server", fake_of(ship_cmd.release_server).returning(server))
     monkeypatch.setattr(ship_cmd.shutil, "which", _which(gh))
     monkeypatch.setattr("bmk.adapters.cli.commands.push_cmd.run_push", _record(order, "push"))
 
@@ -422,7 +425,7 @@ def test_ship_judges_the_remote_the_release_pushes_to(
     if upstream is not None:
         git_project("remote", "add", "upstream", upstream)
 
-    assert ship_cmd.releases_to_github(tmp_path) is expected
+    assert goes_to_github(ship_cmd.release_server(tmp_path, GiteaHosts())) is expected
 
 
 @pytest.mark.os_agnostic

@@ -149,7 +149,9 @@ cooldown = "7 days"
 #
 # Without a table the tag is still pushed and one line says that no entry was made; a
 # project that attaches executables is refused before anything is pushed. With a table that
-# cannot be used (a refused value, a missing token file) every project is refused.
+# cannot be used (a refused value, a missing token file) every project is refused, and so is a
+# release to any host without a table when [gitea] holds something other than tables. A table
+# named after an ssh alias counts even when the alias leads to github.com.
 #
 # The table says where a token is sent, so put it in your user or host config. A value from
 # a .env file (a project can bring one, --env-file included) is refused, and an unknown key too.

@@ -11,6 +11,7 @@ are invoked as subprocesses of the makescripts scripts, matching the shell.
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -253,11 +254,20 @@ def bump_argv(kind: BumpPart) -> Callable[[StageContext], list[str]]:
 
 
 def release_argv(ctx: StageContext) -> list[str]:
+    """The release helper, in a Python that imports nothing from the project being released.
+
+    This process reads the release token, and the stages' environment puts the project's ``src``
+    first on ``PYTHONPATH``. ``-I`` takes no import path from the environment, the current directory
+    or the script's folder; bmk and its libraries come from the environment bmk is installed in.
+    """
+    # -I drops PYTHONUTF8 as well, and bmk decodes the output in its own mode.
+    isolated = ["-I", "-X", f"utf8={sys.flags.utf8_mode}"]
     # The release runs in a subprocess, which reads no bmk configuration of its own. The section
     # names addresses and token files; no token is in it.
     configured = ctx.gitea.servers or ctx.gitea.problems
     gitea = ["--gitea-hosts", ctx.gitea.model_dump_json()] if configured else []
-    return [ctx.python_cmd, _helper("_release.py"), "--project-dir", str(ctx.project_dir), *gitea, *ctx.args]
+    helper = [_helper("_release.py"), "--project-dir", str(ctx.project_dir)]
+    return [ctx.python_cmd, *isolated, *helper, *gitea, *ctx.args]
 
 
 def run_project_argv(ctx: StageContext) -> list[str]:

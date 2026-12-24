@@ -5,7 +5,7 @@ server's API address and the path of the token file. An entry decides where a to
 is taken only from the machine's own configuration. The ``.env`` search starts in the project's
 directory, so the entries are read from the configuration loaded WITHOUT any ``.env``, and a host
 whose values differ once the ``.env`` is merged in is refused rather than read as if the ``.env``
-were not there. The two are compared as nested data, key path by key path: a joined name such as
+were not there. The two are compared as nested data: a joined name such as
 ``gitea.git.example.com.api_url`` stands for the table of a quoted host and for tables inside each
 other, so asking the merged configuration where that name came from can answer for the other one.
 
@@ -31,7 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from ..validation_words import model_keys, refusal_line
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable
 
 __all__ = ["GiteaHosts", "GiteaServer", "parse_gitea_hosts"]
 
@@ -122,7 +122,7 @@ class GiteaHosts(BaseModel):
 
     @property
     def section_problems(self) -> tuple[str, ...]:
-        """What is wrong with the section as a whole; a host without an entry may be meant by it."""
+        """What is wrong with the section as a whole; it may have been meant for any host without an entry."""
         return self.problems.get("", ())
 
 
@@ -147,8 +147,9 @@ def parse_gitea_hosts(section: object, *, without_dotenv: object) -> GiteaHosts:
     """
     own = _own_entries(without_dotenv)
     foreign = _dotenv_problems(section, without_dotenv)
+    replaced = "" in foreign  # the section itself, whose tables the caller may not see any more
     return GiteaHosts(
-        servers={host: server for host, server in own.servers.items() if host not in foreign},
+        servers={host: server for host, server in own.servers.items() if not replaced and host not in foreign},
         problems={**own.problems, **foreign},
     )
 
@@ -179,7 +180,7 @@ def _own_entries(section: object) -> GiteaHosts:
             lines = (refusal_line(prefix, item, known=_KEYS) for item in exc.errors(include_url=False))
             problems[host] = tuple(lines)
     usable = {host: server for host, server in servers.items() if host not in nested}
-    return GiteaHosts(servers=usable, problems={**problems, **nested})
+    return GiteaHosts(servers=usable, problems={**nested, **problems})
 
 
 def _answers_yes(probe: Callable[[], bool]) -> bool:
@@ -200,60 +201,49 @@ def _nested_hosts(section: Mapping[str, object]) -> dict[str, tuple[str, ...]]:
     found: dict[str, tuple[str, ...]] = {}
     for path in _values(section):
         match path:
-            case (first, below, _, *_) if below not in _KEYS:
+            case (_, below, _, *_) if below not in _KEYS:
                 line = (
                     f"{_shown(path)}: a host name with dots needs quotes, so write the entry in a "
                     f'configuration file as [{SECTION}."<host>"]'
                 )
-                found.update(dict.fromkeys(_hosts_of(path) - {first.lower()}, (line,)))
+                found.update(dict.fromkeys(_hosts_of(path), (line,)))
             case _:
                 pass
     return found
 
 
 def _dotenv_problems(merged: object, own: object) -> dict[str, tuple[str, ...]]:
-    """One line per place where the ``.env`` changed the section, by the hosts it may be about."""
-    with_dotenv, without = _values(merged), _values(own)
-    lines = {
-        path: f"{_shown(path)}: comes from a .env file; {_WHERE_TO_SET}"
-        for path, value in with_dotenv.items()
-        if without.get(path) != value
-    }
-    lines |= {
-        path: f"{_shown(path)}: a .env file puts something else in its place; remove it there"
-        for path in without
-        if path not in with_dotenv
-    }
+    """One line per value that a ``.env`` brought or changed, by the hosts it may be about.
+
+    Nothing is looked for the other way round: a ``.env`` cannot take a value away without putting
+    its own in the place of that value or of a table around it.
+    """
+    without = _values(own)
     found: dict[str, tuple[str, ...]] = {}
-    for path, line in lines.items():
-        for host in sorted(_hosts_of(path)):
-            found[host] = (*found.get(host, ()), line)
+    for path, value in _values(merged).items():
+        if without.get(path) != value:
+            line = f"{_shown(path)}: comes from a .env file; {_WHERE_TO_SET}"
+            for host in _hosts_of(path):
+                found[host] = (*found.get(host, ()), line)
     return found
 
 
-def _values(section: object) -> dict[_Path, str]:
-    """Every value of the section by its key path, as text that tells ``1`` from ``true``."""
-    return dict(_walk(section, ()))
-
-
-def _walk(value: object, path: _Path) -> Iterator[tuple[_Path, str]]:
-    if isinstance(value, Mapping) and (value or not path):
-        for key, below in cast("Mapping[str, object]", value).items():
-            yield from _walk(below, (*path, key))
-    else:
-        yield path, repr(cast("object", value))
+def _values(section: object, path: _Path = ()) -> dict[_Path, object]:
+    """Every value of the section by its key path; a section that is no table is the value of ``()``."""
+    if not isinstance(section, Mapping):
+        return {path: section}
+    tables = (_values(below, (*path, key)) for key, below in cast("Mapping[str, object]", section).items())
+    return {place: value for table in tables for place, value in table.items()}
 
 
 def _hosts_of(path: _Path) -> set[str]:
     """Every host the value at ``path`` may be meant for, whether or not its name was quoted.
 
     Example:
-        >>> sorted(_hosts_of(("Git", "example", "com", "api_url")))
-        ['git', 'git.example.com', 'git.example.com.api_url']
+        >>> sorted(_hosts_of(("Git", "example", "api_url")))
+        ['git', 'git.example', 'git.example.api_url']
     """
-    if not path:
-        return {""}
-    return {name.lower() for name in (path[0], ".".join(path[:-1]), ".".join(path)) if name}
+    return {".".join(path[:length]).lower() for length in range(1, len(path) + 1)} or {""}
 
 
 def _shown(path: _Path) -> str:

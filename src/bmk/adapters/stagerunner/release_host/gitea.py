@@ -24,7 +24,10 @@ Contents:
 
 from __future__ import annotations
 
+import errno
+import os
 import re
+from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, NamedTuple, TypeVar
 from urllib.parse import quote
 
@@ -36,7 +39,6 @@ from .port import ReleaseHostError
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
-    from pathlib import Path
 
     from .deadline import Progress
     from .settings import GiteaServer
@@ -280,6 +282,8 @@ class GiteaHost:
         """
         secure = httpx2.URL(self._server.api_url).scheme == "https"
         try:
+            if secure:
+                _check_ca_folder()
             return httpx2.Client(timeout=limits.step, follow_redirects=False, trust_env=secure)
         except ImportError:
             reason = "a SOCKS proxy is not supported"
@@ -302,12 +306,12 @@ class GiteaHost:
             with client:
                 if request.file is None:
                     with client.stream(request.method, request.url, headers=headers, json=request.json) as response:
-                        return _read_answer(response, request, token, progress)
+                        return _read_answer(response, request, token)
                 with WatchedFile(request.file, progress) as file:
                     # httpx2 reads the multipart file in 64 KiB pieces, so memory stays flat.
                     files = {"attachment": (request.file.name, file, "application/octet-stream")}
                     with client.stream(request.method, request.url, headers=headers, files=files) as response:
-                        return _read_answer(response, request, token, progress)
+                        return _read_answer(response, request, token)
         except httpx2.TimeoutException:
             raise ReleaseHostError(f"{request} got no answer in time") from None
         except httpx2.RequestError as exc:
@@ -337,17 +341,29 @@ class GiteaHost:
             ) from None
 
 
+def _check_ca_folder() -> None:
+    """Refuse a ``SSL_CERT_DIR`` that names no folder, which OpenSSL accepts and then trusts nobody.
+
+    Raises:
+        OSError: None of its folders exists. ``SSL_CERT_FILE`` counts first, so then it is not read.
+    """
+    folders = os.environ.get("SSL_CERT_DIR")
+    if not folders or os.environ.get("SSL_CERT_FILE"):
+        return
+    if not any(Path(folder).is_dir() for folder in folders.split(os.pathsep) if folder):
+        raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR))
+
+
 class _ErrorBody(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     message: str = ""
 
 
-def _read_answer(response: httpx2.Response, request: _Request, token: SecretStr, progress: Progress) -> _Answer:
+def _read_answer(response: httpx2.Response, request: _Request, token: SecretStr) -> _Answer:
     """The answer read whole, at most :data:`_MAX_ANSWER_BYTES` of it."""
     content = bytearray()
     for piece in response.iter_bytes():
-        progress.stop_if_given_up()
         content += piece
         if len(content) > _MAX_ANSWER_BYTES:
             raise ReleaseHostError(f"{request} answered more than {_MAX_ANSWER_BYTES} bytes")

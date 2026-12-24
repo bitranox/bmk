@@ -21,8 +21,9 @@ concurrent activity does not confuse it. Without ``gh``, ``ship`` still pushes
 and releases (``release`` needs no ``gh``) and says it did not watch the publish;
 ``--ci`` without ``gh`` is refused before anything is pushed. For a remote that is not
 on GitHub gh is never asked: ``--ci`` is refused the same way, and ``ship`` ends with
-the release and says that no workflow was watched. A ``[gitea]`` entry that cannot be used is
-refused before the push too.
+the release and says that no workflow was watched. What ``release`` would refuse about the
+remote's server (a ``[gitea]`` entry that cannot be used, executables without a server
+that takes them) is refused before the push too.
 
 Contents:
     * :func:`cli_ship` - Ship command.
@@ -48,13 +49,19 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ...stagerunner.helpers._release import release_remote
 from ...stagerunner.helpers._testall_record import untested_content
 from ...stagerunner.nuitka.staged import has_nuitka_table
-from ...stagerunner.release_host.choose import NoReleaseHost, choose_release_host, is_github, remote_push_url
+from ...stagerunner.release_host.choose import (
+    NoReleaseHost,
+    choose_release_host,
+    goes_to_github,
+    remote_push_url,
+)
 from ..constants import CLICK_CONTEXT_SETTINGS
 from ..exit_codes import ExitCode
 from ..typed_click import argument, get_current_context, option
 from ._shared import configured_gitea
 
 if TYPE_CHECKING:
+    from ...stagerunner.release_host.port import ReleaseHost
     from ...stagerunner.release_host.settings import GiteaHosts
 
 logger = logging.getLogger(__name__)
@@ -282,21 +289,16 @@ def workflow_runs_on_release(name: str, workflows_dir: Path) -> bool:
     return False
 
 
-def releases_to_github(project_dir: Path) -> bool:
-    """Whether the remote ``release`` pushes to is on GitHub, so gh can be asked about its runs."""
-    return is_github(remote_push_url(project_dir, release_remote(project_dir, ())))
+def release_server(project_dir: Path, gitea: GiteaHosts) -> ReleaseHost | NoReleaseHost:
+    """The server ``release`` will make the entry on, or why it can make none."""
+    return choose_release_host(remote_push_url(project_dir, release_remote(project_dir, ())), gitea)
 
 
-def release_problem(project_dir: Path, gitea: GiteaHosts) -> str | None:
-    """Why ``release`` would refuse the remote's server, or None; ``ship`` pushes long before it.
-
-    A missing ``gh`` is not reported: on GitHub the push comes first, and ``release`` says it.
-    """
-    host = choose_release_host(remote_push_url(project_dir, release_remote(project_dir, ())), gitea)
-    if not isinstance(host, NoReleaseHost):
-        return None
-    with_executables = has_nuitka_table(project_dir) and not releases_to_github(project_dir)
-    return host.refusal if host.stops_release(with_executables=with_executables) else None
+def release_problem(project_dir: Path, server: ReleaseHost | NoReleaseHost) -> str | None:
+    """Why ``release`` would refuse ``server``, or None; ``ship`` pushes long before it asks."""
+    if isinstance(server, NoReleaseHost) and server.stops_release(with_executables=has_nuitka_table(project_dir)):
+        return server.refusal
+    return None
 
 
 def _dispatch_and_gate_ci(ci_workflow: str, head_sha: str) -> None:
@@ -332,18 +334,18 @@ def run_ship(message: tuple[str, ...], ci_workflow: str, release_workflow: str, 
     from .release_cmd import run_release  # noqa: PLC0415
     from .testall_cmd import run_test_all  # noqa: PLC0415
 
-    on_github = releases_to_github(Path.cwd())
+    server = release_server(Path.cwd(), configured_gitea())
+    problem = release_problem(Path.cwd(), server)
+    if problem is not None:
+        logger.error("%s; nothing was pushed.", problem)
+        get_current_context().exit(ExitCode.GENERAL_ERROR)
+    on_github = goes_to_github(server)
     if run_ci and not on_github:
         logger.error("--ci dispatches a GitHub workflow, and the release remote is not on GitHub; nothing was pushed.")
         get_current_context().exit(ExitCode.GENERAL_ERROR)
     has_gh = shutil.which("gh") is not None
     if run_ci and not has_gh:
         logger.error("--ci needs the gh CLI to dispatch and watch the CI run; nothing was pushed.")
-        get_current_context().exit(ExitCode.GENERAL_ERROR)
-
-    problem = release_problem(Path.cwd(), configured_gitea())
-    if problem is not None:
-        logger.error("%s; nothing was pushed.", problem)
         get_current_context().exit(ExitCode.GENERAL_ERROR)
 
     run_push(message)
@@ -436,8 +438,8 @@ __all__ = [
     "git_branch",
     "git_head",
     "release_problem",
+    "release_server",
     "release_triggers_from_text",
-    "releases_to_github",
     "run_ids",
     "run_ship",
     "watch_run",

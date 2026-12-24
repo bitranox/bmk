@@ -44,22 +44,14 @@ class Progress:
         self.at = time.monotonic()
         self.given_up = False
 
-    def stop_if_given_up(self) -> None:
-        """End the sending thread at its next step once nobody waits for it.
+    def move(self) -> None:
+        """Start the time again, or end the sending thread once nobody waits for it.
 
         Raises:
             GivenUpError: The request was given up.
         """
         if self.given_up:
             raise GivenUpError
-
-    def move(self) -> None:
-        """Start the time again.
-
-        Raises:
-            GivenUpError: The request was given up.
-        """
-        self.stop_if_given_up()
         self.at = time.monotonic()
 
 
@@ -88,8 +80,8 @@ def finish_in_time(send: Callable[[Progress], _Result], *, total: float) -> _Res
         total: The seconds ``send`` may take from its start, and again from each move.
 
     Raises:
-        GivenUpError: The time is over. The thread goes on until its next step, and as a daemon it
-            does not hold the end of the process.
+        GivenUpError: The time is over. The thread goes on until it moves the next time or its
+            request ends, and as a daemon it does not keep the process alive.
 
     Example:
         >>> finish_in_time(lambda progress: "answer", total=60.0)
