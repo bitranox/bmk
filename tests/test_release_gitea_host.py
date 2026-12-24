@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 import traceback
 import tracemalloc
 from typing import TYPE_CHECKING
@@ -12,7 +13,14 @@ import httpx2
 import pytest
 from gitea_stub import TOKEN, GiteaStub, Reply
 
-from bmk.adapters.stagerunner.release_host.gitea import GiteaHost, GiteaRepository, TokenFileError, read_token
+from bmk.adapters.stagerunner.release_host.gitea import (
+    REQUEST_TIMEOUT,
+    UPLOAD_TIMEOUT,
+    GiteaHost,
+    GiteaRepository,
+    TokenFileError,
+    read_token,
+)
 from bmk.adapters.stagerunner.release_host.port import ReleaseHostError
 from bmk.adapters.stagerunner.release_host.settings import GiteaServer
 
@@ -23,6 +31,8 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.os_agnostic
 
 _TAG = "v1.2.3"
+#: The timeout tests wait 0.2 s; a request that ignored its limit would wait for a default, 30 s or more.
+_FAR_BELOW_THE_DEFAULTS = 15.0
 
 
 @pytest.fixture
@@ -272,10 +282,12 @@ def test_a_server_that_answers_after_the_timeout_is_an_error(stub: GiteaStub, to
     server = GiteaServer(api_url=stub.api_url, token_file=token_file)
     host = GiteaHost(server, GiteaRepository("acme", "tool"), timeout=httpx2.Timeout(10.0, read=0.2))
 
+    started = time.perf_counter()
     said = _refusal(lambda: host.release_exists(_TAG))
 
     assert not released.is_set()
     assert said.endswith("got no answer in time")
+    assert time.perf_counter() - started < _FAR_BELOW_THE_DEFAULTS
 
 
 def test_an_upload_has_its_own_timeout(stub: GiteaStub, token_file: Path, tmp_path: Path) -> None:
@@ -284,7 +296,16 @@ def test_an_upload_has_its_own_timeout(stub: GiteaStub, token_file: Path, tmp_pa
     server = GiteaServer(api_url=stub.api_url, token_file=token_file)
     host = GiteaHost(server, GiteaRepository("acme", "tool"), upload_timeout=httpx2.Timeout(10.0, read=0.2))
 
-    assert _refusal(lambda: host.upload_files(_TAG, [_file(tmp_path, "tool", b"x")])).endswith("got no answer in time")
+    started = time.perf_counter()
+    said = _refusal(lambda: host.upload_files(_TAG, [_file(tmp_path, "tool", b"x")]))
+
+    assert said.endswith("got no answer in time")
+    assert time.perf_counter() - started < _FAR_BELOW_THE_DEFAULTS
+
+
+@pytest.mark.parametrize("limits", [REQUEST_TIMEOUT, UPLOAD_TIMEOUT])
+def test_no_step_of_a_request_may_take_forever_by_default(limits: httpx2.Timeout) -> None:
+    assert None not in limits.as_dict().values()
 
 
 def test_a_server_that_closes_the_connection_is_an_error(host: GiteaHost, stub: GiteaStub) -> None:

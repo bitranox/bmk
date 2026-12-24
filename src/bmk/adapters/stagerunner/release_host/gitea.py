@@ -35,12 +35,12 @@ if TYPE_CHECKING:
 
     from .settings import GiteaServer
 
-__all__ = ["GiteaHost", "GiteaRepository", "TokenFileError", "read_token"]
+__all__ = ["REQUEST_TIMEOUT", "UPLOAD_TIMEOUT", "GiteaHost", "GiteaRepository", "TokenFileError", "read_token"]
 
 #: Each step of a request (connect, one write, one read) may take this long.
-_TIMEOUT = httpx2.Timeout(30.0, connect=10.0)
+REQUEST_TIMEOUT = httpx2.Timeout(30.0, connect=10.0)
 #: Gitea answers an upload only after it stored the whole file, so that one read may take longer.
-_UPLOAD_TIMEOUT = httpx2.Timeout(60.0, connect=10.0, read=600.0)
+UPLOAD_TIMEOUT = httpx2.Timeout(60.0, connect=10.0, read=600.0)
 _MAX_ANSWER_BYTES = 4 * 1024 * 1024
 _MAX_TOKEN_FILE_BYTES = 4096
 _MAX_QUOTED = 300
@@ -131,8 +131,8 @@ class GiteaHost:
         server: GiteaServer,
         repository: GiteaRepository,
         *,
-        timeout: httpx2.Timeout = _TIMEOUT,
-        upload_timeout: httpx2.Timeout = _UPLOAD_TIMEOUT,
+        timeout: httpx2.Timeout = REQUEST_TIMEOUT,
+        upload_timeout: httpx2.Timeout = UPLOAD_TIMEOUT,
     ) -> None:
         self._server = server
         self._releases = f"/repos/{quote(repository.owner, safe='')}/{quote(repository.name, safe='')}/releases"
