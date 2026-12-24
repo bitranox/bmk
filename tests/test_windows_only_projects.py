@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import shutil
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -13,7 +16,7 @@ from bmk.adapters.stagerunner.helpers._parallel import PytestPlugins
 from bmk.adapters.stagerunner.model import StageContext
 from bmk.adapters.stagerunner.output import CapturingSink
 from bmk.adapters.stagerunner.project import windows_only
-from bmk.adapters.stagerunner.registry import PIPELINES
+from bmk.adapters.stagerunner.registry import PIPELINES, matrix_action
 from bmk.adapters.stagerunner.venv import venv_python
 from bmk.adapters.stagerunner.windows.gate import (
     SKIP_ENV,
@@ -41,6 +44,7 @@ if TYPE_CHECKING:
 
 _WINDOWS_ONLY = '["windows-latest"]'
 _BOTH = '["ubuntu-latest", "windows-latest"]'
+_TOOLS_PRESENT = shutil.which("uv") is not None and shutil.which("pyright") is not None
 
 
 @dataclass
@@ -389,3 +393,117 @@ def test_the_matrix_hands_the_windows_tests_to_every_cell(tmp_path: Path) -> Non
 
     assert code == 0
     assert sorted(python or "" for python in asked) == ["3.14", "3.15"]
+
+
+@pytest.mark.os_agnostic
+def test_the_integration_command_uses_the_action_that_knows_windows_only_projects() -> None:
+    (stage,) = PIPELINES["test_integration"]
+    assert isinstance(stage.action, IntegrationTestsAction)
+
+
+@pytest.mark.os_agnostic
+def test_a_matrix_cell_refuses_the_skip_that_would_leave_no_test_run(tmp_path: Path) -> None:
+    runner = _Runner()
+    ctx = _ctx(_with_venv(_project(tmp_path, _WINDOWS_ONLY)), _config(tmp_path), env={SKIP_ENV: "1"})
+    cells = windows_cell_tests(ctx, runner=runner, probe=_Probe(_COV), on_windows=False)
+    assert cells is not None
+
+    answer = cells("3.15")
+
+    assert answer.code == GateExit.CANNOT_RUN
+    assert SKIP_ENV in answer.output
+    assert not runner.requests
+
+
+class _OverlapRunner(_Runner):
+    """Holds each run until a second one has arrived, or shortly, and remembers whether two overlapped."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.overlapped = False
+        self._meeting = threading.Barrier(2)
+
+    def __call__(
+        self,
+        settings: WindowsSettings,
+        request: AgentRequest | BuildAgentRequest,
+        *,
+        password: str,
+        sink: OutputSink,
+    ) -> RemoteOutcome:
+        try:
+            self._meeting.wait(timeout=0.5)
+            self.overlapped = True
+        except threading.BrokenBarrierError:
+            self._meeting.reset()
+        return super().__call__(settings, request, password=password, sink=sink)
+
+
+@pytest.mark.os_agnostic
+def test_matrix_cells_reach_the_windows_host_one_at_a_time(tmp_path: Path) -> None:
+    runner = _OverlapRunner()
+    ctx = _ctx(_with_venv(_project(tmp_path, _WINDOWS_ONLY)), _config(tmp_path))
+    cells = windows_cell_tests(ctx, runner=runner, probe=_Probe(_COV), on_windows=False)
+    assert cells is not None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        answers = list(pool.map(cells, ["3.14", "3.15"]))
+
+    assert [answer.code for answer in answers] == [GateExit.PASSED, GateExit.PASSED]
+    assert len(runner.requests) == 2
+    assert not runner.overlapped
+
+
+def _real_project(tmp_path: Path, *, classifiers: str, body: str) -> Path:
+    """A project uv can install, tested only on Windows."""
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "cell-demo"\nversion = "1.0.0"\nrequires-python = ">=3.10"\n'
+        f'classifiers = [{classifiers}]\n[project.optional-dependencies]\ndev = ["pytest"]\n'
+        '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n'
+        '[tool.hatch.build.targets.wheel]\npackages = ["cell_demo"]\n'
+        '[tool.pytest.ini_options]\nmarkers = ["integration: long-running"]\n'
+        f"[tool.ci]\nos = {_WINDOWS_ONLY}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "cell_demo").mkdir()
+    (tmp_path / "cell_demo" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_it.py").write_text(body, encoding="utf-8")
+    return tmp_path
+
+
+_VERSION = f"{sys.version_info.major}.{sys.version_info.minor}"
+_CLASSIFIER = f'"Programming Language :: Python :: {_VERSION}"'
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.local_only
+@pytest.mark.skipif(not _TOOLS_PRESENT, reason="needs uv + pyright")
+@pytest.mark.parametrize(("classifiers", "asked_for"), [(_CLASSIFIER, _VERSION), ("", None)])
+def test_e2e_a_cell_takes_the_windows_answer_and_never_runs_the_tests_here(
+    tmp_path: Path, classifiers: str, asked_for: str | None
+) -> None:
+    """The test fails on this machine, so the cell passes only when nothing ran it here."""
+    project = _real_project(tmp_path, classifiers=classifiers, body="def test_it() -> None:\n    assert False\n")
+    asked: list[str | None] = []
+
+    def tests(python: str | None) -> CellTests:
+        asked.append(python)
+        return CellTests(GateExit.PASSED, "")
+
+    assert _matrix.main(project_dir=project, quiet=True, run_tests=tests) == 0
+    assert asked == [asked_for]
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.local_only
+@pytest.mark.skipif(not _TOOLS_PRESENT, reason="needs uv + pyright")
+@pytest.mark.skipif(sys.platform == "win32", reason="on Windows the cells run their tests locally")
+def test_e2e_test_all_without_a_windows_host_fails_and_names_the_section(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The test passes on this machine, so a green cell would mean it ran here."""
+    project = _real_project(tmp_path, classifiers=_CLASSIFIER, body="def test_it() -> None:\n    assert True\n")
+
+    assert matrix_action(_ctx(project)) != 0
+    assert "[windows]" in capsys.readouterr().err
