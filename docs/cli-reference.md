@@ -389,9 +389,13 @@ server that the remote's push URL names:
 
 | Remote                               | Release entry                                                                 |
 |--------------------------------------|-------------------------------------------------------------------------------|
-| github.com, or an ssh alias of it    | through the `gh` CLI; without `gh` none is made                               |
+| github.com                           | through the `gh` CLI; without `gh` none is made                               |
 | a host with a `[gitea.<host>]` table | through that Gitea's API; a table that cannot be used stops the release       |
+| another ssh alias of github.com      | as github.com                                                                 |
 | anything else                        | none; one line names the setting that would enable it, and the exit code is 0 |
+
+The first row that fits decides, for `ship` too: a table named after an ssh alias counts even when
+the alias leads to github.com.
 
 The URL is the one git would push to, after its `insteadOf` and `pushInsteadOf` settings, also when
 `--remote` gives a URL in place of a name. git pushes to every push URL a remote has; the first one
@@ -417,11 +421,20 @@ token itself, pasted in place of its path.
 
 A table that cannot be used stops every release to that host before anything is pushed or tagged,
 with or without executables: a refused value, a token file that is missing, unreadable or empty, or
-proxy and CA settings that no HTTPS client can be made with.
+proxy and CA settings that no HTTPS client can be made with. The same goes for a `[gitea]` section
+that is broken as a whole (`gitea = 5`, or `api_url` directly below `[gitea]`): it may have been
+meant for any host, so it stops a release to every host that is not on GitHub and has no table of
+its own.
+
+No configuration a project brings can send the token to another server, and the stage that sends the
+token loads no Python module from the project or from `PYTHONPATH`. That is no protection from the
+project's own code: whatever you run of it under your account, such as its tests, a git hook or a
+pipeline stage it defines, can read the token file as you can.
 
 A request to an `http://` address never goes through a proxy, which could read the token. For
 `https://` the proxy variables (`HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`) and the CA variables
-(`SSL_CERT_FILE`, `SSL_CERT_DIR`) count; a SOCKS proxy is not supported.
+(`SSL_CERT_FILE`, `SSL_CERT_DIR`) count. A SOCKS proxy is not supported: a variable that names one
+stops the release, even when `NO_PROXY` exempts the server.
 
 A request may take 60 seconds in all. An upload may take as long as the line needs: it is given up
 when no further piece of the file could be sent for 60 seconds, or when the server's answer is not
@@ -752,7 +765,9 @@ bmk ship --ci-workflow CI --release-workflow Release
 The waits need the GitHub CLI (`gh`). Without it `ship` still pushes and releases and says the
 release workflow was not watched; `--ci` without `gh` is refused before anything is pushed. For a
 remote that is not on GitHub `ship` watches no workflow and says so, and refuses `--ci` before
-anything is pushed.
+anything is pushed. What `release` would refuse about the remote's server is refused before
+`ship`'s push too: a `[gitea]` table that cannot be used, or a project with a `[tool.bmk.nuitka]`
+table and no server that takes its executables (on GitHub, no `gh`).
 
 `ship` takes a commit message like `push` does. Give it via `MSG="..."` from make, not
 `ARGS=`, since `ship` also takes the options above.

@@ -509,8 +509,10 @@ The file must exist and be readable; Click validates this before the command run
 One section is never taken from a `.env` file, an explicit `--env-file` included: `[gitea.<host>]`
 names the server a release token is sent to, and a `.env` can come with a project. A value from there
 that differs from your own makes that host's table unusable however its key is spelled, and
-`make release` stops before it pushes anything. Set the table in the user or host file (or, for a
-host name without dots, with `--set` or an environment variable, which split a key at its dots):
+`make release` stops before it pushes anything. A value that replaces the whole section
+(`GITEA=...`) stops a release to every host that is not on GitHub. Set the table in the user or host
+file (or, for a host name without dots, with `--set` or an environment variable, which split a key at
+its dots):
 
 ```toml
 [gitea."git.example.com"]

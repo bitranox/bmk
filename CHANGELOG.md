@@ -12,8 +12,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   self-hosted Gitea. bmk's `[gitea.<host>]` table maps the host (or ssh alias) of the release remote
   to the API's address and a token file. It is read from the machine's configuration, never from a
   `.env` file. A table that cannot be used (a refused value, a missing or empty token file, proxy or
-  CA settings no HTTPS client can be made with) stops the release before anything is pushed. A
-  remote on GitHub goes through `gh` as before.
+  CA settings no HTTPS client can be made with) stops the release before anything is pushed, and so
+  does a `[gitea]` section that is no set of tables. A remote on GitHub goes through `gh` as before.
 
 ### Changed
 
@@ -24,6 +24,10 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 - `make ship` to a remote that is not on GitHub asks `gh` for nothing: `--ci` is refused before the
   push, and one line says that no release workflow was watched. A release that the server's
   `[gitea.<host>]` table, or its absence, would refuse is refused before ship's push too.
+- `make ship` of a project with a `[tool.bmk.nuitka]` table to GitHub without `gh` on PATH is refused
+  before its push. The release refused it before too, but only after ship had pushed the branch.
+- The release stage loads no Python module from the project (its `src` or root folder) or from
+  `PYTHONPATH`, so nothing there can take the place of a library bmk uses while it holds a token.
 - The Codecov upload takes the repository's owner and name from every form of remote URL that git
   pushes to (`ssh://`, `git@[host:port]:path`, an ssh alias, `git+ssh://` and more), and passes them
   to Codecov where it passed none for those forms before.
