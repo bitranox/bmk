@@ -16,26 +16,43 @@ Part of the `devops-bmk` skill; start at its `SKILL.md`, which routes here.
   dispatches the `CI` workflow on the pushed branch after the push and before the tag, waits for
   that run on the pushed commit, and tags only when it passes; it needs `gh` and refuses before
   pushing anything without it. For a remote that is not on GitHub ship waits for no workflow and
-  says so, and `ARGS=--ci` is refused before the push. `--ci-workflow` and `--release-workflow` name other workflows.
+  says so, and `ARGS=--ci` is refused before the push. `--ci-workflow` and `--release-workflow`
+  name other workflows.
 - `release` tags `v` + the version already in `pyproject.toml`, on HEAD, and refuses a dirty tree;
   it pushes the CHECKED-OUT branch (`[release] Pushing branch <branch> to <remote>`), then the
   tag, so a local release commit needs no separate push.
 - **The release entry goes to the server the remote names.** github.com (or an ssh alias of it):
-  through `gh`. A self-hosted Gitea: through its API, once bmk's user or host config has a table
-  named after the host in the remote's URL, or after the ssh alias when the URL uses one:
+  through `gh`. A self-hosted Gitea: through its API, once bmk's user-layer config
+  (`~/.config/bmk/config.toml` on Linux) has a table named after the host in the remote's URL
+  without its port, or after the ssh alias when the URL uses one:
 
   ```toml
   [gitea."git.example.com"]          # ssh://git@git.example.com:2222/acme/tool.git
   api_url = "https://git.example.com/api/v1"
-  token_file = "~/.credentials/gitea-token"   # one line; bmk reads it at each use
+  token_file = "~/.credentials/gitea-token"   # one line; a token with the scope write:repository
   ```
 
-  Never put the table into a project's `.env`: a value from there is refused. With no table the
-  branch and the tag are pushed, the exit code is 0 and stderr says
-  `[release] no release entry was made: ...`; a project with a `[tool.bmk.nuitka]` table is refused
-  before anything is pushed. When the server refuses the entry or an upload, release exits 1 with
-  the tag already pushed: fix the cause (token rights, a renamed repository answering a redirect)
-  and run `make release` again.
+  `api_url` is the address of the server's web page plus `/api/v1`; the ssh remote does not tell
+  it.
+
+  Never put the table into a project's `.env`: a value from there is refused. What `release` does
+  for a remote that is not on GitHub (a refusal is exit 1; through `make` every failure reads 2):
+
+  | Situation                                                                                                                                                        | Result                                                                                |
+  |------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------|
+  | no table for the host, project without `[tool.bmk.nuitka]`                                                                                                       | branch and tag pushed, exit 0, stderr says `[release] no release entry was made: ...` |
+  | no table for the host, project with `[tool.bmk.nuitka]`                                                                                                          | refused, nothing pushed                                                               |
+  | the host's table cannot be used: a value from a `.env`, a `token_file` that is missing, empty or no absolute path (`~/` is fine), unusable proxy or CA variables | refused, nothing pushed                                                               |
+  | no table for the host, and `[gitea]` holds something other than tables (`gitea = 5`, `api_url` directly below it)                                                | refused, nothing pushed                                                               |
+  | bmk's configuration cannot be loaded (`bmk config` shows why)                                                                                                    | refused, nothing pushed                                                               |
+  | the server refuses the entry or an upload (token rights, a renamed repository)                                                                                   | exit 1 with the tag already pushed: fix the cause, run `make release` again           |
+
+  To get the entry for a tag pushed without one, add the table and run `make release` on that commit
+  again: the tag stays, the missing entry is made.
+
+  `ship` makes the same refusals before its own push. A table named after an ssh alias is used even
+  when that alias leads to github.com. On GitHub, `ship` without `gh` refuses a project with a
+  `[tool.bmk.nuitka]` table before its push.
 - **`release` refuses content no `make test-all` run passed on**, before it pushes or tags:
   ``[release] no `make test-all` pass is recorded for this commit's content (tree <hash>)``.
   `make test` checks only the newest declared Python, so a call that exists only on newer Pythons

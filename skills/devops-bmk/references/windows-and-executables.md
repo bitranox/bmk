@@ -33,7 +33,6 @@ that names the step (config, ssh, share mapping, sync or timeout).
   - Run on Windows itself, bmk tests locally and needs no `[windows]` config.
   - A pipeline overlay that removes or replaces `windows_tests` moves the suite back to this machine,
     where tests that need Windows fail. It never turns testing off.
-  - Needs bmk 3.41.0; an older one runs the suite on both machines.
 - `make push` runs it too, as part of its gate. `make test-windows` runs it alone, no Linux stage
   first, ignoring `[tool.ci].os` and the skip; `make test-windows FRESH=1` rebuilds the Windows
   venv first.
@@ -200,8 +199,8 @@ include-package-data = true # optional (default): ship the entry package's data 
   A project with no table and no `TARGET` also exits 78 (`no targets`), so never call `build-exe`
   from another pipeline of a project that may lack the table.
   Through `make` every failure reads 2, so run `bmk build-exe` when the code matters.
-- `make release` on such a project also needs a server for the release entry (`gh` for
-  GitHub, a `[gitea.<host>]` table for a Gitea; `release-and-push.md`), a clean tree (untracked files count) and the
-  `test-all` pass; one failed target stops it before anything is pushed. When the upload fails after
-  the tag is pushed, release exits 1: run `make release` again, it takes the executables from the
-  cache and uploads them.
+- `make release` on such a project also needs a server for the release entry (`gh` for GitHub, a
+  usable `[gitea.<host>]` table for a Gitea; `release-and-push.md`), a clean tree (untracked files
+  count) and the `test-all` pass; one failed target stops it before anything is pushed. When the
+  upload fails after the tag is pushed, release exits 1: run `make release` again, it takes the
+  executables from the cache and uploads them.
