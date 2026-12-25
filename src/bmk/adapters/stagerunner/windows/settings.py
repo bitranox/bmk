@@ -19,7 +19,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, cast
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictInt, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StrictInt,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+)
 
 from bmk.adapters.stagerunner.validation_words import model_keys, refusal_line
 
@@ -46,7 +55,14 @@ class WindowsSettings(BaseModel):
     """The ``[windows]`` section; an unknown key is refused so a misspelt one cannot hide.
 
     Attributes:
-        host: The Windows host to ssh into.
+        host: The Windows host to ssh into; with ``hosts`` set, the last resort when none of them answers.
+        hosts: Windows machines that share the work, in order of preference; each run picks one
+            (see :mod:`.hosts`). All of them take the same user, key, share and drive.
+        workday_host: The one of ``hosts`` to prefer Monday to Friday when the locked screens do not
+            decide; empty for no preference.
+        copy_hosts: Machines that test from a copy bmk sends instead of from the share, for one
+            reached over a VPN, where every file access on the share is a round trip.
+        busy_percent: From this CPU load on, a machine counts as busy and the next one is taken.
         user: The account for ssh and for the share mapping.
         ssh_key: The private key ssh authenticates with (no password prompt is ever offered).
         share_unc: The share the project tree lives on, as Windows names it (``\\\\server\\share``).
@@ -60,6 +76,14 @@ class WindowsSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     host: Annotated[str, BeforeValidator(_as_text), Field(max_length=253)]
+    hosts: Annotated[
+        tuple[Annotated[str, BeforeValidator(_as_text), Field(max_length=253)], ...], Field(max_length=16)
+    ] = ()
+    workday_host: Annotated[str, BeforeValidator(_as_text), Field(max_length=253)] = ""
+    copy_hosts: Annotated[
+        tuple[Annotated[str, BeforeValidator(_as_text), Field(max_length=253)], ...], Field(max_length=16)
+    ] = ()
+    busy_percent: Annotated[StrictInt, Field(ge=1, le=100)] = 80
     user: Annotated[str, BeforeValidator(_as_text), Field(max_length=104)]
     ssh_key: Path
     share_unc: Annotated[str, Field(max_length=260)]
@@ -75,6 +99,37 @@ class WindowsSettings(BaseModel):
     def _host_name(cls, value: str) -> str:
         if _NAME.fullmatch(value) is None:
             msg = f'must be a host name such as "winbox" {_NAME_RULE}, not {value!r}'
+            raise ValueError(msg)
+        return value
+
+    @field_validator("hosts", "copy_hosts", mode="after")
+    @classmethod
+    def _host_names(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        for name in value:
+            cls._host_name(name)
+        if len({name.casefold() for name in value}) != len(value):
+            msg = "must name each machine once"
+            raise ValueError(msg)
+        return value
+
+    @field_validator("copy_hosts", mode="after")
+    @classmethod
+    def _copy_hosts_are_used(cls, value: tuple[str, ...], info: ValidationInfo) -> tuple[str, ...]:
+        if "hosts" not in info.data or "host" not in info.data:
+            return value
+        known = (*info.data["hosts"], info.data["host"])
+        for name in value:
+            if name not in known:
+                msg = f"must name machines from windows.hosts or windows.host, not {name!r}"
+                raise ValueError(msg)
+        return value
+
+    @field_validator("workday_host", mode="after")
+    @classmethod
+    def _workday_host_listed(cls, value: str, info: ValidationInfo) -> str:
+        # A refused `hosts` is missing from info.data and already reported on its own.
+        if value and "hosts" in info.data and value not in info.data["hosts"]:
+            msg = f"must be one of windows.hosts, not {value!r}"
             raise ValueError(msg)
         return value
 

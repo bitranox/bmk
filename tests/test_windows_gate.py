@@ -213,7 +213,10 @@ def test_a_bad_value_is_refused_naming_its_key(tmp_path: Path, override: dict[st
 
 
 _NAME_RULE = '(letters, digits and "._-", not starting with "." or "-")'
-_WINDOWS_KEYS = "host, user, ssh_key, share_unc, drive, local_share_root, password_file, timeout_seconds"
+_WINDOWS_KEYS = (
+    "host, hosts, workday_host, copy_hosts, busy_percent, user, ssh_key, share_unc, drive, "
+    "local_share_root, password_file, timeout_seconds"
+)
 #: One bad value each, over a section that is otherwise valid, and the one line bmk prints for it.
 _WINDOWS_REFUSALS: list[tuple[dict[str, object], str]] = [
     (

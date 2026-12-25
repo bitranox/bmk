@@ -166,6 +166,9 @@ function Initialize-RunEnvironment {
 
 function Invoke-Gate {
     param($Request, [string]$RunDir)
+    if ($Request.source_archive) {
+        return Invoke-CopiedGate -Request $Request -RunDir $RunDir
+    }
     $projectDir = $Request.drive + '\' + $Request.project_rel
     if (-not (Test-Path -LiteralPath (Join-Path $projectDir 'pyproject.toml'))) {
         return @{ stage = 'setup'; rc = 1; detail = "no pyproject.toml at $projectDir on the mapped share" }
@@ -174,6 +177,102 @@ function Invoke-Gate {
     try {
         return Invoke-VenvGate -Request $Request -RunDir $RunDir -ProjectDir $projectDir -Venv $slot.Venv
     } finally {
+        $slot.Held.Dispose()
+    }
+}
+
+function Get-SessionProcessId {
+    # The sshd process this agent's ssh session runs under, or 0 outside ssh.
+    $current = $PID
+    for ($step = 0; $step -lt 6; $step++) {
+        $process = Get-CimInstance Win32_Process -Filter "ProcessId=$current"
+        if (-not $process) { return 0 }
+        if ($process.Name -like 'sshd*') { return [int]$process.ProcessId }
+        $current = $process.ParentProcessId
+    }
+    return 0
+}
+
+function Invoke-SessionWatch {
+    # Windows does not end a session's programs when its ssh connection goes away, so a run stopped
+    # on the calling side would keep its test workers here. A second runspace waits for the
+    # session's sshd to end, then ends whatever this agent has started, again and again until the
+    # agent, whose current step fails with it, has cleaned up and left.
+    param([int]$SessionId, [int]$AgentId)
+    if ($SessionId -eq 0) { return $null }
+    $watch = [PowerShell]::Create()
+    $null = $watch.AddScript({
+        param($SessionId, $AgentId)
+        while (Get-Process -Id $SessionId -ErrorAction SilentlyContinue) { Start-Sleep -Seconds 2 }
+        while ($true) {
+            Get-CimInstance Win32_Process -Filter "ParentProcessId=$AgentId" |
+                Where-Object { $_.Name -ne 'conhost.exe' } |
+                ForEach-Object { & "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $_.ProcessId 2>&1 | Out-Null }
+            Start-Sleep -Milliseconds 500
+        }
+    }).AddArgument($SessionId).AddArgument($AgentId)
+    $null = $watch.BeginInvoke()
+    return $watch
+}
+
+function Test-NeedsShare {
+    # A test run whose project came as an archive reads nothing from the share, so a machine that
+    # cannot map it can still test. A build always reads and writes there.
+    param($Request)
+    return -not ($Request.mode -eq 'test' -and $Request.source_archive)
+}
+
+function Expand-Source {
+    # Unpack the project bmk sent into $Destination, replacing what a killed run left there. The path
+    # is the same for every run of a venv slot, so the venv's editable install and the bytecode cache
+    # beside it stay valid. System32's tar by its full path: another tar on PATH (Cygwin, Git) reads
+    # the drive letter of a path as a remote host.
+    param([string]$Archive, [string]$Destination)
+    if (Test-Path -LiteralPath $Destination) {
+        Remove-Item -LiteralPath $Destination -Recurse -Force
+    }
+    $null = New-Item -ItemType Directory -Force -Path $Destination
+    return Invoke-Streamed -FilePath (Join-Path $env:SystemRoot 'System32\tar.exe') -ArgumentList @('-xf', $Archive, '-C', $Destination)
+}
+
+function Invoke-CopiedSourceRemoval {
+    # A program that was just ended can hold a file for a moment longer, so try for a few seconds.
+    param([string]$Path)
+    for ($try = 0; $try -lt 20 -and (Test-Path -LiteralPath $Path); $try++) {
+        Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $Path) { Start-Sleep -Milliseconds 500 }
+    }
+}
+
+function Invoke-StaleSourceSweep {
+    # What a machine that lost power mid-run left behind: it can hold a project's .env.
+    param([string]$VenvRoot)
+    $limit = (Get-Date).AddDays(-1)
+    $found = @(Get-ChildItem -LiteralPath $PSScriptRoot -File -Filter 'bmk-windows-source-*.tar.gz' -ErrorAction SilentlyContinue)
+    if (Test-Path -LiteralPath $VenvRoot) {
+        $found += @(Get-ChildItem -LiteralPath $VenvRoot -Directory -Filter '*.src')
+    }
+    $found | Where-Object { $_.LastWriteTime -lt $limit } |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+function Invoke-CopiedGate {
+    # The run of a machine that reads the share too slowly: the project comes as an archive.
+    param($Request, [string]$RunDir)
+    $archive = Join-Path $PSScriptRoot $Request.source_archive
+    $slot = Enter-VenvSlot -VenvRoot (Join-Path $env:LOCALAPPDATA 'bmk\venvs') -Name $Request.venv_name
+    $source = $slot.Venv + '.src'
+    try {
+        $rc = Expand-Source -Archive $archive -Destination $source
+        Remove-Item -LiteralPath $archive -Force
+        if ($rc -ne 0) {
+            return @{ stage = 'setup'; rc = $rc; detail = "unpacking the project's copy failed" }
+        }
+        return Invoke-VenvGate -Request $Request -RunDir $RunDir -ProjectDir $source -Venv $slot.Venv
+    } finally {
+        # The copy can hold the project's .env, so it never outlives the run.
+        Set-Location -LiteralPath $env:LOCALAPPDATA
+        Invoke-CopiedSourceRemoval -Path $source
         $slot.Held.Dispose()
     }
 }
@@ -300,18 +399,26 @@ $drive = $null
 try {
     $secret = [Console]::In.ReadLine()
     $request = Read-AgentRequest
+    $watch = Invoke-SessionWatch -SessionId (Get-SessionProcessId) -AgentId $PID
     $runRoot = Join-Path $env:LOCALAPPDATA 'bmk\runs'
     $null = New-Item -ItemType Directory -Force -Path $runRoot
     Invoke-StaleRunSweep -RunRoot $runRoot
+    Invoke-StaleSourceSweep -VenvRoot (Join-Path $env:LOCALAPPDATA 'bmk\venvs')
     $runDir = Join-Path $runRoot $request.run_id
     $null = New-Item -ItemType Directory -Force -Path $runDir
 
-    $mapRc = Connect-Share -Drive $request.drive -Unc $request.share_unc -User $request.user -Secret $secret
+    $needsShare = Test-NeedsShare -Request $request
+    $mapRc = 0
+    if ($needsShare) {
+        $mapRc = Connect-Share -Drive $request.drive -Unc $request.share_unc -User $request.user -Secret $secret
+    }
     $secret = $null
     if ($mapRc -ne 0) {
         Write-AgentResult -Stage 'map' -Rc $mapRc -Detail "WNetAddConnection2 $($request.share_unc) as $($request.drive) failed (Win32 error $mapRc)"
     } else {
-        $drive = $request.drive
+        if ($needsShare) {
+            $drive = $request.drive
+        }
         if ($request.mode -eq 'build') {
             $outcome = Invoke-Build -Request $request -RunDir $runDir
         } else {
@@ -328,6 +435,11 @@ try {
     }
     if ($runDir -and (Test-Path -LiteralPath $runDir)) {
         Remove-Item -LiteralPath $runDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    # The run's archive bears the agent's own run id, so it is found even when the request never was.
+    $sent = (Split-Path -Leaf $PSCommandPath) -replace '^bmk-windows-agent-(.+)\.ps1$', 'bmk-windows-source-$1.tar.gz'
+    if ($sent -like 'bmk-windows-source-*') {
+        Remove-Item -LiteralPath (Join-Path $PSScriptRoot $sent) -Force -ErrorAction SilentlyContinue
     }
     Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
 }

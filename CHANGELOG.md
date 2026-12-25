@@ -6,6 +6,22 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Added
+
+- Several Windows machines can share the Windows tests and executable builds: `windows.hosts` lists
+  them, and each run goes to one whose screen is locked, or to the next one when that is busy
+  (`windows.busy_percent`). `windows.workday_host` names the one to prefer from Monday to Friday. A
+  machine that does not answer is reported and passed over; `windows.host` is the last resort. One
+  that fails before the run starts there hands it to the next.
+- `windows.copy_hosts` names machines that test from a copy bmk sends instead of from the share,
+  which is much faster where every file access on the share crosses a VPN.
+
+### Fixed
+
+- A Windows run stopped on the calling side (Ctrl-C, a killed bmk, the time limit, a lost
+  connection) no longer leaves its test workers running on the Windows host: the agent notices that
+  its ssh session is gone, ends what it started and cleans up.
+
 ## [3.42.0] - 2026-12-24
 
 ### Added

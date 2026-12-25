@@ -142,7 +142,7 @@ def build_windows(
     log = _TailSink(sink)
     outcome = runner(bounded, agent_request, password=password, sink=log)
     tail = tuple(log.tail)
-    problem = _problem(outcome, exe, host=windows.host, nuitka=nuitka)
+    problem = _problem(outcome, exe, host=outcome.host or windows.host, nuitka=nuitka)
     if problem:
         return BuildResult(ok=False, problem=problem, tail=tail)
     size, sha256 = measure(exe)

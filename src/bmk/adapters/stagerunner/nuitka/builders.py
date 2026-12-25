@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from bmk.domain.enums import ExeOS
 
-from ..windows.ssh_runner import SshRemoteRunner
+from ..windows.hosts import HostPoolRunner
 from .linux import LinuxBuildRequest, build_linux, docker_run
 from .result import BuildResult
 from .windows import WindowsBuildRequest, build_windows
@@ -61,7 +61,7 @@ class DispatchingBuilder:
     windows: WindowsSettings | None = None
     password: str = field(default="", repr=False)
     docker: DockerRun = docker_run
-    remote: RemoteRunner = field(default_factory=SshRemoteRunner)
+    remote: RemoteRunner = field(default_factory=HostPoolRunner)
 
     def __call__(self, target: ExeTarget, *, source_dir: Path, out_dir: Path, name: str) -> BuildResult:
         """Build ``target`` from ``source_dir`` into ``out_dir``, the binary named ``name``."""

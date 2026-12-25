@@ -107,7 +107,7 @@ def git_listed_files(project_dir: Path, suffix: str, *, case_insensitive: bool) 
         cannot list it (which, inside a checkout, is reported on stderr).
     """
     magic = ":(icase)" if case_insensitive else ""
-    listing = _run_git(
+    listing = run_git(
         ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", f"{magic}*{suffix}"], project_dir
     )
     if listing is None or listing.returncode != 0:
@@ -138,7 +138,7 @@ def iter_project_files(project_dir: Path) -> Iterator[Path]:
         OSError: git started listing the work tree and then failed; a partial listing is
             never passed off as the whole project.
     """
-    inside = _run_git(["rev-parse", "--is-inside-work-tree"], project_dir)
+    inside = run_git(["rev-parse", "--is-inside-work-tree"], project_dir)
     # Inside a .git directory git exits 0 and answers "false": no work tree to list, no failure.
     in_work_tree = inside is not None and inside.returncode == 0 and inside.stdout.strip() == b"true"
     if in_work_tree and not _is_ignored_by_its_repository(project_dir):
@@ -182,7 +182,7 @@ def _git_env() -> dict[str, str]:
     return {key: value for key, value in os.environ.items() if key not in _GIT_INHERITED_VARS}
 
 
-def _run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[bytes] | None:
+def run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[bytes] | None:
     """Run git in ``cwd`` without the inherited variables that change its answer; ``None`` if it cannot start."""
     try:
         return subprocess.run(["git", *args], cwd=cwd, env=_git_env(), capture_output=True, check=False)
@@ -200,10 +200,10 @@ def _is_ignored_by_its_repository(project_dir: Path) -> bool:
     index tracks any file inside it. A repository's own root is never ignored, although a
     root ``.gitignore`` of ``*`` matches ``.`` too - so an empty ``--show-prefix`` answers no.
     """
-    prefix = _run_git(["rev-parse", "--show-prefix"], project_dir)
+    prefix = run_git(["rev-parse", "--show-prefix"], project_dir)
     if prefix is None or prefix.returncode != 0 or not prefix.stdout.strip():
         return False
-    result = _run_git(["check-ignore", "-q", "--no-index", "."], project_dir)
+    result = run_git(["check-ignore", "-q", "--no-index", "."], project_dir)
     return result is not None and result.returncode == 0
 
 

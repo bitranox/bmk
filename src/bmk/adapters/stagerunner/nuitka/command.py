@@ -354,7 +354,11 @@ def describe_targets(sections: tuple[object, object], machine: Machine) -> str:
     settings: NuitkaSettings = parse_nuitka_settings(sections[0])
     windows = parse_windows_config(sections[1]).settings
     linux_ready = "yes" if machine.docker and machine.uv_binary is not None else "no: needs docker and uv on PATH"
-    windows_ready = f"yes: host {windows.host}" if windows is not None else "no: needs bmk's [windows] section"
+    windows_ready = (
+        f"yes: host {', '.join(dict.fromkeys((*windows.hosts, windows.host)))}"
+        if windows is not None
+        else "no: needs bmk's [windows] section"
+    )
     rows = [
         ("windows-x86_64", "the [windows] host, MSVC", windows_ready),
         ("linux-x86_64-manylinux", image_for(ExeTarget.parse("linux-x86_64-manylinux"), settings), linux_ready),

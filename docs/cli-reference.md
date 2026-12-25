@@ -109,18 +109,54 @@ pytest-cov is loaded), because the Linux run enforces the floor; a
 pyright is not re-run: `make test` already type-checks every `[tool.ci].os` platform.
 
 This command runs the gate whatever `[tool.ci].os` says and ignores `BMK_SKIP_WINDOWS`. The whole
-remote run is bounded by `windows.timeout_seconds`; past it the ssh session is killed.
+remote run is bounded by `windows.timeout_seconds`; past it the ssh session is killed. When the
+session ends early (the time limit, Ctrl-C, a killed bmk, a lost connection), the agent ends the
+programs it started and cleans up.
 
-|                |                                                                                                                                                    |
-|----------------|----------------------------------------------------------------------------------------------------------------------------------------------------|
-| **Options**    | `--human`  -  text output instead of JSON; `--fresh`  -  delete the Windows-side venv first                                                        |
-| **Config**     | `[windows]`: `host`, `user`, `ssh_key`, `share_unc`, `local_share_root`, `password_file`, `drive` (default `W:`), `timeout_seconds` (default 3600) |
-| **Exit codes** | `0` passed on Windows, `1` tests failed there, `2` the gate could not run (config, ssh, share mapping, venv sync, timeout)                         |
+|                |                                                                                                                                                                                                                                        |
+|----------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| **Options**    | `--human`  -  text output instead of JSON; `--fresh`  -  delete the Windows-side venv first                                                                                                                                            |
+| **Config**     | `[windows]`: `host`, `user`, `ssh_key`, `share_unc`, `local_share_root`, `password_file`, `drive` (default `W:`), `timeout_seconds` (default 3600), [`hosts`, `workday_host`, `busy_percent`, `copy_hosts`](#several-windows-machines) |
+| **Exit codes** | `0` passed on Windows, `1` tests failed there, `2` the gate could not run (config, ssh, share mapping, venv sync, timeout)                                                                                                             |
 
 ```bash
 bmk test-windows
 bmk test-windows --fresh --human
 bmk --set windows.timeout_seconds=600 test-windows
+```
+
+#### Several Windows machines
+
+`windows.hosts` names machines that share the work, for example two workstations somebody uses. They
+all take the same `user`, `ssh_key`, `share_unc` and `drive`. Before each run (the test gate, each
+`test-all` cell, the integration tests, each Windows executable) bmk asks all of them at once over
+ssh whether the screen is locked and how loaded the CPU is, and picks one in this order:
+
+1. machines below `windows.busy_percent` CPU load (default 80) before busy ones;
+2. a locked machine before one in use;
+3. from Monday to Friday, `windows.workday_host`;
+4. the order of `windows.hosts`.
+
+When all of them are busy, the least loaded one is taken. Runs never wait for a machine, and none is
+reserved, so runs started at the same moment can pick the same one. bmk prints the machine and the
+reason. A machine that does not answer is passed over
+and reported in one `WARNING` line on stderr, on a green run as well.
+`windows.host` is tried last, so it can name a slower spare machine. A machine that fails before
+the run starts there (the copy over scp or the share mapping) hands it to the next one; a run that
+started is never repeated elsewhere, so a red suite stays red.
+
+The machines in `windows.copy_hosts` run the tests from a copy instead of from the share. bmk sends
+one archive with every file git tracks or would add, as it is on disk, plus `uv.lock` and the root
+`.env` even when they are ignored, and a git directory holding HEAD and the index but no history,
+tags or remotes. The agent unpacks it on the machine's own disk and deletes it when the run ends. The
+share is not mapped for such a run. Executable builds always read the share.
+
+```toml
+[windows]
+host = "spare"
+hosts = ["desk", "home"]
+workday_host = "home"
+copy_hosts = ["home"]
 ```
 
 #### Windows-only projects

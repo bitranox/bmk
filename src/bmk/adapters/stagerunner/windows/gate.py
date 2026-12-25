@@ -145,6 +145,8 @@ class AgentRequest(BaseModel):
         sync_args: uv's arguments for the venv sync.
         pytest_args: pytest's arguments after ``-m pytest -p no:cacheprovider``.
         fresh: Delete the venv before syncing it.
+        source_archive: The project as an archive beside the agent (see :mod:`.source_copy`); empty
+            when the machine reads it from the share.
         mode: Tells the agent this is a test run.
     """
 
@@ -160,6 +162,7 @@ class AgentRequest(BaseModel):
     sync_args: tuple[str, ...]
     pytest_args: tuple[str, ...]
     fresh: bool = False
+    source_archive: str = ""
 
 
 class BuildAgentRequest(BaseModel):
@@ -243,12 +246,16 @@ class RemoteOutcome:
         transport_rc: The exit code of the transport (ssh), or of the copy that failed.
         timed_out: The run outlived ``timeout_seconds`` and its process tree was killed.
         detail: The transport's own reason, for a run without a verdict.
+        started: The agent was started on the host; False when it could not even be copied there.
+        host: The machine the run went to; empty when the transport did not choose one.
     """
 
     result: AgentResult | None
     transport_rc: int = 0
     timed_out: bool = False
     detail: str = ""
+    started: bool = True
+    host: str = ""
 
 
 class RemoteRunner(Protocol):
@@ -605,8 +612,10 @@ def _run_remote(
         WindowsRefusedError: The share password cannot be read.
     """
     password = read_password(settings.password_file)
-    sink.write(f"bmk: running the test suite on {settings.host} ({settings.drive}\\{request.project_rel})\n")
-    decided = verdict(runner(settings, request, password=password, sink=sink), host=settings.host)
+    where = "one of windows.hosts" if settings.hosts else settings.host
+    sink.write(f"bmk: running the test suite on {where} ({settings.drive}\\{request.project_rel})\n")
+    outcome = runner(settings, request, password=password, sink=sink)
+    decided = verdict(outcome, host=outcome.host or settings.host)
     sink.write(f"{decided.line}\n")
     return decided.code
 

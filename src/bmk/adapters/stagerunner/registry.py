@@ -38,7 +38,7 @@ from .windows.gate import (
     WindowsTestsAction,
     windows_cell_tests,
 )
-from .windows.ssh_runner import SshRemoteRunner
+from .windows.hosts import HostPoolRunner
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -77,7 +77,7 @@ def purge_action(ctx: StageContext) -> int:
 def matrix_action(ctx: StageContext) -> int:
     """Run pytest + pyright on every Python version the classifiers declare (``test-all``)."""
     try:
-        run_tests = windows_cell_tests(ctx, runner=SshRemoteRunner())
+        run_tests = windows_cell_tests(ctx, runner=HostPoolRunner())
     except WindowsRefusedError as exc:
         sys.stderr.write(f"Error: {exc}\n")
         return GateExit.CANNOT_RUN
@@ -184,7 +184,7 @@ _TEST_PIPELINE: tuple[Stage, ...] = (
     Stage("psscriptanalyzer", 40, ToolAction(tools.psscriptanalyzer_argv)),
     Stage("shellcheck", 40, ToolAction(tools.shellcheck_argv)),
     Stage("envcheck", 40, ToolAction(tools.envcheck_argv)),
-    Stage("windows_tests", 50, WindowsTestsAction(runner=SshRemoteRunner())),
+    Stage("windows_tests", 50, WindowsTestsAction(runner=HostPoolRunner())),
 )
 
 _COV_PIPELINE: tuple[Stage, ...] = (
@@ -193,7 +193,7 @@ _COV_PIPELINE: tuple[Stage, ...] = (
 )
 
 _TEST_INTEGRATION_PIPELINE: tuple[Stage, ...] = (
-    Stage("pytest_integration", 10, IntegrationTestsAction(tools.integration_pytest_argv, runner=SshRemoteRunner())),
+    Stage("pytest_integration", 10, IntegrationTestsAction(tools.integration_pytest_argv, runner=HostPoolRunner())),
 )
 
 
@@ -243,7 +243,7 @@ PIPELINES: dict[str, tuple[Stage, ...]] = {
     "deps_update": (Stage("deps_update", 10, deps_update_action),),
     "test": _TEST_PIPELINE,
     "test_all": (Stage("test_all", 10, HelperAction(matrix_action)),),
-    "test_windows": (Stage("test_windows", 10, WindowsTestsAction(runner=SshRemoteRunner(), standalone=True)),),
+    "test_windows": (Stage("test_windows", 10, WindowsTestsAction(runner=HostPoolRunner(), standalone=True)),),
     "clean_all": (Stage("clean_all", 10, HelperAction(purge_action)),),
     "cov": _COV_PIPELINE,
     "test_integration": _TEST_INTEGRATION_PIPELINE,

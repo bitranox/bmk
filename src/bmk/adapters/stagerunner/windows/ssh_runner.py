@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -24,14 +25,15 @@ from typing import TYPE_CHECKING
 from pydantic import ValidationError
 
 from ..bounded import run_bounded
-from .gate import RESULT_MARKER, AgentResult, RemoteOutcome
+from .gate import RESULT_MARKER, AgentRequest, AgentResult, RemoteOutcome
+from .source_copy import pack_project
 
 if TYPE_CHECKING:
     from ..output import OutputSink
-    from .gate import AgentRequest, BuildAgentRequest
+    from .gate import BuildAgentRequest
     from .settings import WindowsSettings
 
-__all__ = ["AGENT_SCRIPT", "SshRemoteRunner", "parse_result_line"]
+__all__ = ["AGENT_SCRIPT", "SshRemoteRunner", "parse_result_line", "ssh_options", "ssh_target"]
 
 #: The PowerShell agent, shipped as package data next to this module.
 AGENT_SCRIPT = Path(__file__).resolve().parent / "agent.ps1"
@@ -95,20 +97,31 @@ class SshRemoteRunner:
         self, settings: WindowsSettings, request: AgentRequest | BuildAgentRequest, *, password: str, sink: OutputSink
     ) -> RemoteOutcome:
         remote_name = f"bmk-windows-agent-{request.run_id}.ps1"
-        copied = self._copy(settings, remote_name, sink)
+        sent = [remote_name]
+        if isinstance(request, AgentRequest) and settings.host in settings.copy_hosts:
+            archive_name = f"bmk-windows-source-{request.run_id}.tar.gz"
+            sent.append(archive_name)
+            unsent = self._send_source(settings, request, archive_name, sink)
+            if unsent is not None:
+                self._remove(settings, sent)
+                return unsent
+            request = request.model_copy(update={"source_archive": archive_name})
+        copied = self._copy(settings, self.agent_script, remote_name, what="the agent", sink=sink)
         if copied is not None:
+            if len(sent) > 1:
+                self._remove(settings, sent)
             return copied
         payload = base64.b64encode(request.model_dump_json().encode("utf-8")).decode("ascii")
         collector = _Collector(sink)
         command = f"powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {remote_name}"
         ended = run_bounded(
-            [self.ssh, *_options(settings), _target(settings), command],
+            [self.ssh, *ssh_options(settings), ssh_target(settings), command],
             stdin_text=f"{password}\n{payload}\n",
             timeout=settings.timeout_seconds,
             on_line=collector,
         )
         if ended.timed_out:
-            self._remove(settings, remote_name)
+            self._remove(settings, sent)
             detail = (
                 f"no verdict within windows.timeout_seconds ({settings.timeout_seconds} s); the ssh session was killed"
             )
@@ -116,33 +129,52 @@ class SshRemoteRunner:
         detail = "" if collector.result is not None else _transport_detail(ended.rc, collector.tail)
         return RemoteOutcome(collector.result, ended.rc, detail=detail)
 
-    def _copy(self, settings: WindowsSettings, remote_name: str, sink: OutputSink) -> RemoteOutcome | None:
-        """Copy the agent under its per-run name; an outcome when that failed, else None."""
+    def _send_source(
+        self, settings: WindowsSettings, request: AgentRequest, archive_name: str, sink: OutputSink
+    ) -> RemoteOutcome | None:
+        """Pack the project and copy it over; an outcome when that failed, else None."""
+        project_dir = settings.local_share_root.joinpath(*request.project_rel.split("\\"))
+        with tempfile.TemporaryDirectory(prefix="bmk-windows-source-") as scratch:
+            archive = Path(scratch) / "source.tar.gz"
+            try:
+                pack_project(project_dir, archive)
+            except OSError as exc:
+                return RemoteOutcome(None, detail=f"packing {project_dir} failed: {exc}", started=False)
+            megabytes = archive.stat().st_size / 1_000_000
+            sink.write(f"bmk: sending the project to {settings.host} ({megabytes:.1f} MB)\n")
+            return self._copy(settings, archive, archive_name, what="the project", sink=sink)
+
+    def _copy(
+        self, settings: WindowsSettings, source: Path, remote_name: str, *, what: str, sink: OutputSink
+    ) -> RemoteOutcome | None:
+        """Copy ``source`` to the account's home directory; an outcome when that failed, else None."""
         lines: list[str] = []
+        # A project's archive goes over a slow link: a second more for every 250 kB.
+        allowance = source.stat().st_size // 250_000
         ended = run_bounded(
-            [self.scp, *_options(settings), str(self.agent_script), f"{_target(settings)}:{remote_name}"],
+            [self.scp, *ssh_options(settings), str(source), f"{ssh_target(settings)}:{remote_name}"],
             stdin_text="",
-            timeout=_COPY_TIMEOUT_SECONDS,
+            timeout=_COPY_TIMEOUT_SECONDS + allowance,
             on_line=lines.append,
         )
         if ended.rc == 0 and not ended.timed_out:
             return None
         for line in lines:
             sink.write(f"{line}\n")
-        what = "timed out" if ended.timed_out else f"exit {ended.rc}"
-        return RemoteOutcome(None, ended.rc, detail=f"copying the agent with scp failed ({what})")
+        reason = "timed out" if ended.timed_out else f"exit {ended.rc}"
+        return RemoteOutcome(None, ended.rc, detail=f"copying {what} with scp failed ({reason})", started=False)
 
-    def _remove(self, settings: WindowsSettings, remote_name: str) -> None:
-        """Best-effort removal of the copied agent after a killed run, which could not delete itself."""
+    def _remove(self, settings: WindowsSettings, remote_names: list[str]) -> None:
+        """Best-effort removal of what was copied for a run whose agent never started or was cut off."""
         run_bounded(
-            [self.ssh, *_options(settings), _target(settings), f"del /q {remote_name}"],
+            [self.ssh, *ssh_options(settings), ssh_target(settings), f"del /q {' '.join(remote_names)}"],
             stdin_text="",
             timeout=_CLEANUP_TIMEOUT_SECONDS,
             on_line=lambda _line: None,
         )
 
 
-def _options(settings: WindowsSettings) -> list[str]:
+def ssh_options(settings: WindowsSettings) -> list[str]:
     """Key-only, never-prompting ssh options: a rejected key must fail, not wait for a password."""
     return [
         "-o",
@@ -158,7 +190,8 @@ def _options(settings: WindowsSettings) -> list[str]:
     ]
 
 
-def _target(settings: WindowsSettings) -> str:
+def ssh_target(settings: WindowsSettings) -> str:
+    """``user@host`` of the configured machine."""
     return f"{settings.user}@{settings.host}"
 
 

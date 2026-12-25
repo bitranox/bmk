@@ -115,6 +115,17 @@ cooldown = "7 days"
 #                                          # lives here; the password goes over ssh's stdin
 # drive = "W:"                             # drive letter mapped per ssh logon session
 # timeout_seconds = 3600                   # whole remote run; the ssh session is killed after
+#
+# Several machines can share the work. They all take the user, key, share and drive above. Each
+# run asks every machine in `hosts` first and goes to one whose screen is locked, else to one in
+# use; a busy one is passed over. An unreachable one is reported, and `host` is tried last.
+#
+# hosts = ["desk", "home"]                 # in order of preference
+# workday_host = "home"                    # Monday to Friday, when the locked screens do not decide
+# busy_percent = 80                        # from this CPU load on a machine counts as busy
+# copy_hosts = ["home"]                    # test from a copy bmk sends instead of from the share:
+#                                          # much faster where the share is reached over a network
+#                                          # with noticeable delay, a VPN above all
 
 # ==============================================================================
 # [nuitka] - standalone executables (`bmk build-exe`, attached by `make release`)

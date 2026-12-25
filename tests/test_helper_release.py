@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import subprocess
+import sys
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -17,7 +19,6 @@ from bmk.adapters.stagerunner.release_host.settings import GiteaHosts
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from pathlib import Path
 
     from pytest import CaptureFixture
 
@@ -154,9 +155,11 @@ def test_get_default_remote_strips_whitespace_from_remote() -> None:
 
 
 @pytest.mark.os_agnostic
-def test_cmd_exists_returns_true_for_python3() -> None:
-    """python3 is always available in the test environment."""
-    assert cmd_exists("python3") is True
+def test_cmd_exists_finds_a_program_on_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The running interpreter, because no program name is installed on every machine."""
+    interpreter = Path(sys.executable).resolve()
+    monkeypatch.setenv("PATH", str(interpreter.parent))
+    assert cmd_exists(interpreter.name) is True
 
 
 @pytest.mark.os_agnostic
