@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [3.43.1] - 2026-12-25
+
 ### Fixed
 
 - Narrowing `windows.hosts` for one project (`WINDOWS__HOSTS` in its `.env`) or one run
