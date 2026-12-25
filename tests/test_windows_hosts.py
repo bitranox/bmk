@@ -209,8 +209,7 @@ def test_without_hosts_nothing_is_asked() -> None:
     [
         ({"hosts": ["-oProxyCommand=x"]}, "windows.hosts"),
         ({"hosts": ["pc", "PC"]}, "windows.hosts"),
-        ({"hosts": ["pc"], "workday_host": "other"}, "windows.workday_host"),
-        ({"workday_host": "other"}, "windows.workday_host"),
+        ({"workday_host": "-oProxyCommand=x"}, "windows.workday_host"),
         ({"busy_percent": 0}, "windows.busy_percent"),
     ],
 )

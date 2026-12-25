@@ -159,6 +159,10 @@ workday_host = "home"
 copy_hosts = ["home"]
 ```
 
+`hosts` alone decides which machines are used: a name in `workday_host` or `copy_hosts` that `hosts`
+does not list has no effect. So a project whose tests need one machine only sets
+`WINDOWS__HOSTS=["desk"]` in its `.env`, and one run takes `--set 'windows.hosts=["desk"]'`.
+
 #### Windows-only projects
 
 A project is Windows-only when every entry of `[tool.ci].os` names a `windows-*` runner:

@@ -26,7 +26,6 @@ from pydantic import (
     Field,
     StrictInt,
     ValidationError,
-    ValidationInfo,
     field_validator,
 )
 
@@ -59,7 +58,7 @@ class WindowsSettings(BaseModel):
         hosts: Windows machines that share the work, in order of preference; each run picks one
             (see :mod:`.hosts`). All of them take the same user, key, share and drive.
         workday_host: The one of ``hosts`` to prefer Monday to Friday when the locked screens do not
-            decide; empty for no preference.
+            decide; empty for no preference, and no effect while ``hosts`` does not list it.
         copy_hosts: Machines that test from a copy bmk sends instead of from the share, for one
             reached over a VPN, where every file access on the share is a round trip.
         busy_percent: From this CPU load on, a machine counts as busy and the next one is taken.
@@ -112,26 +111,12 @@ class WindowsSettings(BaseModel):
             raise ValueError(msg)
         return value
 
-    @field_validator("copy_hosts", mode="after")
-    @classmethod
-    def _copy_hosts_are_used(cls, value: tuple[str, ...], info: ValidationInfo) -> tuple[str, ...]:
-        if "hosts" not in info.data or "host" not in info.data:
-            return value
-        known = (*info.data["hosts"], info.data["host"])
-        for name in value:
-            if name not in known:
-                msg = f"must name machines from windows.hosts or windows.host, not {name!r}"
-                raise ValueError(msg)
-        return value
-
     @field_validator("workday_host", mode="after")
     @classmethod
-    def _workday_host_listed(cls, value: str, info: ValidationInfo) -> str:
-        # A refused `hosts` is missing from info.data and already reported on its own.
-        if value and "hosts" in info.data and value not in info.data["hosts"]:
-            msg = f"must be one of windows.hosts, not {value!r}"
-            raise ValueError(msg)
-        return value
+    def _workday_host_name(cls, value: str) -> str:
+        # A name outside `hosts` is allowed here and in `copy_hosts`: the user's own configuration
+        # names all machines, and a project or one run narrows `hosts` alone.
+        return cls._host_name(value) if value else value
 
     @field_validator("user", mode="after")
     @classmethod

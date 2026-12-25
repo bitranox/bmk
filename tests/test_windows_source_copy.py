@@ -189,12 +189,62 @@ def test_a_copy_that_fails_leaves_the_run_unstarted(tmp_path: Path) -> None:
     assert "bmk-windows-source-0123456789abcdef.tar.gz" in removal
 
 
+def _removal_after(tmp_path: Path, agent_run: str) -> list[str]:
+    """Run with a copy where ssh does ``agent_run`` for the agent, and return the delete commands."""
+    _project(tmp_path)
+    settings = WindowsSettings.model_validate(_section(tmp_path, copy_hosts=["winbox"]))
+    asked = tmp_path / "asked"
+    ssh = _stub(
+        tmp_path / "ssh",
+        f"""
+        import os, signal, sys
+        if sys.argv[-1].startswith("del "):
+            open({str(asked)!r}, "a").write(sys.argv[-1] + "\\n")
+            sys.exit(0)
+        {agent_run}
+        """,
+    )
+    runner = SshRemoteRunner(ssh=ssh, scp=_stub(tmp_path / "scp", "import sys\nsys.exit(0)\n"))
+    outcome = runner(settings, _request(), password="secret", sink=CapturingSink())
+    assert outcome.result is None
+    return asked.read_text(encoding="utf-8").splitlines() if asked.exists() else []
+
+
+@pytest.mark.os_posix
+def test_a_lost_connection_removes_the_archive(tmp_path: Path) -> None:
+    """The agent may never have started, and only an agent deletes the archive by itself."""
+    (removal,) = _removal_after(tmp_path, "sys.exit(255)")
+    assert removal == ("del /q bmk-windows-agent-0123456789abcdef.ps1 bmk-windows-source-0123456789abcdef.tar.gz")
+
+
+class _StopError(Exception):
+    pass
+
+
+class _StoppingSink(CapturingSink):
+    def write(self, text: str) -> None:
+        raise _StopError(text)
+
+
+@pytest.mark.os_posix
+def test_an_interrupted_run_removes_the_archive(tmp_path: Path) -> None:
+    _project(tmp_path)
+    settings = WindowsSettings.model_validate(_section(tmp_path, copy_hosts=["winbox"]))
+    asked = tmp_path / "asked"
+    ssh = _stub(tmp_path / "ssh", f"import sys\nopen({str(asked)!r}, 'a').write(sys.argv[-1])\n")
+    runner = SshRemoteRunner(ssh=ssh, scp=_stub(tmp_path / "scp", "import sys\nsys.exit(0)\n"))
+    with pytest.raises(_StopError, match="sending the project"):
+        runner(settings, _request(), password="secret", sink=_StoppingSink())
+    assert "bmk-windows-source-0123456789abcdef.tar.gz" in asked.read_text(encoding="utf-8")
+
+
 @pytest.mark.os_agnostic
-def test_a_copy_host_nobody_runs_on_is_refused(tmp_path: Path) -> None:
-    config = parse_windows_config(_section(tmp_path, copy_hosts=["typo"]))
-    assert config.settings is None
-    assert len(config.problems) == 1
-    assert config.problems[0].startswith("windows.copy_hosts: ")
+def test_a_run_can_be_narrowed_to_one_machine_by_hosts_alone(tmp_path: Path) -> None:
+    """The user's configuration names every machine in all three keys; a project overrides one."""
+    config = parse_windows_config(_section(tmp_path, hosts=["desk"], workday_host="home", copy_hosts=["desk", "home"]))
+    assert config.problems == ()
+    assert config.settings is not None
+    assert config.settings.hosts == ("desk",)
 
 
 @pytest.mark.os_agnostic

@@ -6,6 +6,15 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Fixed
+
+- Narrowing `windows.hosts` for one project (`WINDOWS__HOSTS` in its `.env`) or one run
+  (`--set 'windows.hosts=["<host>"]'`) no longer refuses the configuration because `workday_host` or
+  `copy_hosts` still names another machine.
+- A Windows run that ends without a report from the agent (a lost connection, an interrupt while the
+  project is being sent) now deletes the sent copy, which can hold the project's `.env`, at once
+  instead of leaving it for a later run's sweep.
+
 ## [3.43.0] - 2026-12-25
 
 ### Added

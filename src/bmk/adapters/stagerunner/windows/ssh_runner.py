@@ -98,18 +98,39 @@ class SshRemoteRunner:
     ) -> RemoteOutcome:
         remote_name = f"bmk-windows-agent-{request.run_id}.ps1"
         sent = [remote_name]
+        reported = False
+        try:
+            outcome = self._send_and_run(settings, request, sent, password=password, sink=sink)
+            reported = outcome.result is not None
+            if outcome.timed_out and len(sent) == 1:
+                self._remove(settings, sent)
+            return outcome
+        finally:
+            # Only an agent that reported back is known to have deleted the project's archive, which
+            # can hold its .env. An interrupt between the steps ends here too.
+            if len(sent) > 1 and not reported:
+                self._remove(settings, sent)
+
+    def _send_and_run(
+        self,
+        settings: WindowsSettings,
+        request: AgentRequest | BuildAgentRequest,
+        sent: list[str],
+        *,
+        password: str,
+        sink: OutputSink,
+    ) -> RemoteOutcome:
+        """Copy the agent (``sent[0]``) and run it; a project archive is added to ``sent`` first."""
+        remote_name = sent[0]
         if isinstance(request, AgentRequest) and settings.host in settings.copy_hosts:
             archive_name = f"bmk-windows-source-{request.run_id}.tar.gz"
             sent.append(archive_name)
             unsent = self._send_source(settings, request, archive_name, sink)
             if unsent is not None:
-                self._remove(settings, sent)
                 return unsent
             request = request.model_copy(update={"source_archive": archive_name})
         copied = self._copy(settings, self.agent_script, remote_name, what="the agent", sink=sink)
         if copied is not None:
-            if len(sent) > 1:
-                self._remove(settings, sent)
             return copied
         payload = base64.b64encode(request.model_dump_json().encode("utf-8")).decode("ascii")
         collector = _Collector(sink)
@@ -121,7 +142,6 @@ class SshRemoteRunner:
             on_line=collector,
         )
         if ended.timed_out:
-            self._remove(settings, sent)
             detail = (
                 f"no verdict within windows.timeout_seconds ({settings.timeout_seconds} s); the ssh session was killed"
             )
@@ -165,7 +185,7 @@ class SshRemoteRunner:
         return RemoteOutcome(None, ended.rc, detail=f"copying {what} with scp failed ({reason})", started=False)
 
     def _remove(self, settings: WindowsSettings, remote_names: list[str]) -> None:
-        """Best-effort removal of what was copied for a run whose agent never started or was cut off."""
+        """Best-effort removal of what was copied for a run whose agent never reported back."""
         run_bounded(
             [self.ssh, *ssh_options(settings), ssh_target(settings), f"del /q {' '.join(remote_names)}"],
             stdin_text="",
