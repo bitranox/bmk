@@ -1209,6 +1209,15 @@ def sync_extras(cwd: Path) -> list[str]:
     return ["--extra", "dev"] if _declares_dev_extra(cwd) else []
 
 
+def reinstall_project_flag(cwd: Path) -> list[str]:
+    """``--reinstall-package=<this project>``; nothing when the manifest names no project."""
+    try:
+        name = load_pyproject_config(cwd / "pyproject.toml").project.name
+    except Exception:  # an unreadable manifest is uv's to report, as in _declares_dev_extra
+        return []
+    return [f"--reinstall-package={name}"] if name else []
+
+
 def _declares_dev_extra(cwd: Path) -> bool:
     """Whether ``pyproject.toml`` declares a ``[dev]`` extra; False when it cannot be read.
 

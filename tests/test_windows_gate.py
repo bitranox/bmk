@@ -445,6 +445,7 @@ def test_the_sync_uses_the_lock_the_newest_classifier_and_the_dev_extra(tmp_path
         "--no-default-groups",
         "--extra",
         "dev",
+        "--reinstall-package=demo",
     )
 
 

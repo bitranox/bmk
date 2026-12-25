@@ -14,6 +14,9 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 - A Windows run that ends without a report from the agent (a lost connection, an interrupt while the
   project is being sent) now deletes the sent copy, which can hold the project's `.env`, at once
   instead of leaving it for a later run's sweep.
+- After a change of `windows.share_unc`, Windows runs no longer install the project from uv's cache
+  with the old share name in it, which made every test that starts the project in a new process fail
+  with `No module named`.
 
 ## [3.43.0] - 2026-12-25
 

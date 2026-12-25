@@ -54,7 +54,7 @@ from ..helpers._parallel import (
 from ..output import CapturingSink
 from ..project import pyright_platforms, windows_only
 from ..signals import interrupted
-from ..venv import desired_python_minor, sync_extras
+from ..venv import desired_python_minor, reinstall_project_flag, sync_extras
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -354,10 +354,22 @@ def _venv_name(project_dir: Path, settings: WindowsSettings, project_rel: str, *
 
 def _sync_args(project_dir: Path, *, python: str | None) -> tuple[str, ...]:
     """``uv sync`` from the lock as it stands (this machine synced its own venv from it), on ``python``
-    or else the newest classifier's, with the dev extra when the project declares one."""
+    or else the newest classifier's, with the dev extra when the project declares one.
+
+    The project itself is always installed anew: uv caches its editable install under the mapped drive
+    path (``W:/...``), while the path file inside names the share, so after a change of
+    ``windows.share_unc`` even a new venv would import from the old share name.
+    """
     request = python or desired_python_minor(project_dir)
     interpreter = ("--python", request) if request else ()
-    return ("sync", "--frozen", *interpreter, "--no-default-groups", *sync_extras(project_dir))
+    return (
+        "sync",
+        "--frozen",
+        *interpreter,
+        "--no-default-groups",
+        *sync_extras(project_dir),
+        *reinstall_project_flag(project_dir),
+    )
 
 
 _PARALLEL = frozenset({ParallelSupport.READY, ParallelSupport.XDIST_ONLY})
