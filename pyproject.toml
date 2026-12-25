@@ -1,6 +1,6 @@
 [project]
 name = "bmk"
-version = "3.42.0"
+version = "3.43.0"
 description = "Build, test and release runner for Python projects: keep the Makefile, drop the shell. Cross-OS, uv-based, one self-updating Makefile."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -34,7 +34,7 @@ dependencies = [
     "httpx2>=2.14.0",               # PyPI version lookups
     "python-dotenv>=1.2.4",        # reads CODECOV_TOKEN from .env, and the LOG_* lines of a .env
                                    # in adapters/logging/setup.py
-    "filelock>=4.6.1; python_version >= \"3.11\"",              # the cross-process lock serialising venv provisioning
+    "filelock>=4.6.2; python_version >= \"3.11\"",              # the cross-process lock serialising venv provisioning
                                    # (adapters/stagerunner/venv.py). It already arrived here
                                    # TRANSITIVELY via pip-audit -> cachecontrol[filecache], which is
                                    # far too fragile a provenance for something bmk imports: drop
@@ -64,14 +64,14 @@ dependencies = [
                                    # 6.0.4 is the first release with cp315 Windows wheels.
                                    # 6.0.5 keeps only the last `<<` merge key of a mapping and
                                    # loses the rest with no error (yaml/pyyaml issue 1049)
-    "types-pyyaml>=6.0.12.20261216",  # stubs for the import above: pyright strict checks bmk's
+    "types-pyyaml>=6.0.12.20261217",  # stubs for the import above: pyright strict checks bmk's
                                    # own code in this same env, and bmk has no dev extra
 
     # --- invoked as tools, never imported ---------------------------------------------
     # These look unused to an import scan. They are not: each one is a stage. The
     # distribution name and the executable differ for several - import-linter ships
     # `lint-imports`, shellcheck-py ships `shellcheck`, shfmt-py ships `shfmt`.
-    "ruff>=0.17.7",
+    "ruff>=0.17.8",
     "pyright[nodejs]>=1.1.414",    # [nodejs] bundles Node, so no system Node is required
     "bandit>=1.9.4",
     "pip-audit>=2.10.1",

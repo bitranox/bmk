@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [3.43.0] - 2026-12-25
+
 ### Added
 
 - Several Windows machines can share the Windows tests and executable builds: `windows.hosts` lists
