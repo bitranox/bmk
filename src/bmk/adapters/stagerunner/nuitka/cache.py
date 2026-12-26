@@ -14,9 +14,9 @@ Layout: ``<cache root>/<tree hash prefix>-<settings digest>/<target>/`` holds th
 archive of a folder build, and its ``facts.json``, written last, so an entry a crash cut short has
 no facts and reads as a miss. A hit is measured again and used only when its size and SHA-256
 still match the facts. A tree has one entry per executable and per value of bmk's ``[nuitka]``
-settings, so changing a setting adds entries beside the old ones; pruning keeps every entry of the trees used last, so a re-run
-of the same commit finds every executable it built. Commits with the same tree share its entries,
-and a hit counts as use.
+settings, so changing a setting adds entries beside the old ones; pruning keeps every entry of the
+trees used last, so a re-run of the same commit finds every executable it built. Commits with the
+same tree share its entries, and a hit counts as use.
 
 Contents:
     * :class:`CachedBuilder` - a :class:`~.run.TargetBuilder` that reuses a cached binary.
