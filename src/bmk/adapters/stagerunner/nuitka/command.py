@@ -205,6 +205,7 @@ def build_targets(
             entry_point=executable.entry_point,
             sink=sink,
             nuitka_args=executable.nuitka_args,
+            folder=plan.folder(executable.entry),
             uv_binary=machine.uv_binary,
             owner=machine.owner,
             windows=windows.settings,

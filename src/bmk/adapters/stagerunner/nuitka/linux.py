@@ -4,8 +4,9 @@ A Linux binary runs on the glibc it was linked against and every newer one, so e
 built in an image of its glibc floor: a manylinux image for the oldest, a Debian ``python`` image
 for the newest Debian stable. The project is mounted read-only; ``linux_build.sh`` (shipped next
 to this module) copies it inside, syncs a venv from ``uv.lock`` with bmk's own uv binary, runs
-Nuitka in onefile mode, smoke-tests the result with ``--version``, reads the glibc the container
-really has, and copies the binary to the mounted output directory. Its last line is the verdict.
+Nuitka, smoke-tests the result with ``--version``, reads the glibc the container really has, and
+copies the binary, or the tarball of a folder build, to the mounted output directory. Its last line
+is the verdict.
 
 The build log streams to the caller's sink as it comes; only its last lines are kept, so memory
 does not grow with a long build. The container runs under a known name and is removed after the
@@ -79,6 +80,8 @@ class LinuxBuildRequest(NamedTuple):
         container: The container's name, so it can be removed after a timeout or Ctrl-C.
         owner: ``uid:gid`` the binary is handed to, or empty to leave it as the container wrote it.
         nuitka_args: Extra Nuitka arguments, passed through verbatim.
+        folder: The one folder inside the ``.tar.gz`` that comes out; empty when the binary
+            itself does.
     """
 
     target: ExeTarget
@@ -89,6 +92,12 @@ class LinuxBuildRequest(NamedTuple):
     container: str
     owner: str = ""
     nuitka_args: tuple[str, ...] = ()
+    folder: str = ""
+
+    @property
+    def file(self) -> str:
+        """The file the build script leaves in ``out_dir``."""
+        return f"{self.name}.tar.gz" if self.folder else self.name
 
 
 class DockerRun(Protocol):
@@ -151,6 +160,8 @@ def docker_argv(request: LinuxBuildRequest, settings: NuitkaSettings, *, uv_bina
     argv += ["-v", f"{uv_binary}:{_UV}:ro", "-v", f"{BUILD_SCRIPT}:{_SCRIPT}:ro"]
     if request.owner:
         argv += ["-e", f"BMK_OWNER={request.owner}"]
+    if request.folder:
+        argv += ["-e", f"BMK_FOLDER={request.folder}"]
     argv += [image_for(request.target, settings), "sh", _SCRIPT, interpreter_for(request.target, settings)]
     argv += [request.name, request.entry_point, settings.requirement, *request.nuitka_args]
     return argv
@@ -205,7 +216,7 @@ def build_linux(
     """
     argv = docker_argv(request, settings, uv_binary=uv_binary)
     request.out_dir.mkdir(parents=True, exist_ok=True)
-    binary = request.out_dir / request.name
+    binary = request.out_dir / request.file
     binary.unlink(missing_ok=True)
     log = _Log(sink, collections.deque(maxlen=_TAIL_LINES))
     ended = run(argv, container=request.container, timeout=settings.timeout_seconds, on_line=log)
@@ -246,8 +257,8 @@ def _problem(
     if verdict is None:
         return _NO_RESULT
     file = verdict[1]
-    if file != request.name:
-        return f"the build reported the file {file!r}, expected {request.name!r}"
+    if file != request.file:
+        return f"the build reported the file {file!r}, expected {request.file!r}"
     if not (request.out_dir / file).is_file():
         return f"the build reported {file!r} but {request.out_dir / file} was not written"
     return ""

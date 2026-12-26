@@ -42,6 +42,7 @@ class DispatchingBuilder:
         run_id: Names the containers and the Windows agent's run directory.
         entry_point: The ``module:function`` every executable runs.
         nuitka_args: Extra Nuitka arguments from the project's table.
+        folder: The one folder inside the executable's archive; empty builds a single file.
         sink: Where build output streams.
         uv_binary: The uv binary mounted into the Linux containers; None when there is none.
         owner: ``uid:gid`` a Linux binary is handed back to; empty to leave it to root.
@@ -56,6 +57,7 @@ class DispatchingBuilder:
     entry_point: str
     sink: OutputSink
     nuitka_args: tuple[str, ...] = ()
+    folder: str = ""
     uv_binary: Path | None = None
     owner: str = ""
     windows: WindowsSettings | None = None
@@ -80,6 +82,7 @@ class DispatchingBuilder:
             entry_point=self.entry_point,
             run_id=self.run_id,
             nuitka_args=self.nuitka_args,
+            folder=self.folder,
         )
         return build_windows(
             request,
@@ -103,6 +106,7 @@ class DispatchingBuilder:
             container=f"bmk-nuitka-{self.run_id}-{target.name}",
             owner=self.owner,
             nuitka_args=self.nuitka_args,
+            folder=self.folder,
         )
         return build_linux(request, self.settings, run=self.docker, uv_binary=self.uv_binary, sink=self.sink)
 

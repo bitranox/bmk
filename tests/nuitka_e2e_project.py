@@ -11,10 +11,13 @@ from bmk.adapters.stagerunner.nuitka.settings import NuitkaSettings
 if TYPE_CHECKING:
     from pathlib import Path
 
-__all__ = ["ENTRY_POINT", "GREETING", "NAME", "planned_nuitka_args", "write_hello_project"]
+__all__ = ["ENTRY_POINT", "GREETING", "NAME", "PACKAGE", "planned_nuitka_args", "write_hello_project"]
 
 NAME = "hello-exe"
 ENTRY_POINT = "hello_exe.cli:main"
+# A program named like its package, the usual case, and the one where a folder build can fail: the
+# package's data files then lie in a folder of the program's name.
+PACKAGE = "hello_exe"
 GREETING = "hello from a compiled binary"
 
 # Before nuitka 4.4.1 (published 2026-12-01), bmk's default floor; hatchling, which builds this

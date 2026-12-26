@@ -21,7 +21,9 @@
     24 hours are swept at the start. `build`: the staged source bmk wrote below the
     project's git directory is copied into the run directory, compiled there with Nuitka and
     MSVC, the executable is run once with --version and copied to the request's output
-    directory on the share; a result of stage `copy` with rc 0 is success.
+    directory on the share; with a `folder` in the request the build is a folder instead,
+    copied back as one zip after its program ran from an unpacked copy too. A result of stage
+    `copy` with rc 0 is success.
 
     Output: uv's and pytest's lines are streamed as they come, then exactly one line
     `BMK-WINDOWS-RESULT <base64 of UTF-8 JSON>` carrying {stage, rc, detail}. The result
@@ -321,7 +323,8 @@ function Invoke-VenvGate {
 
 function Invoke-Build {
     # An executable build: copy the staged source off the share, compile it with Nuitka and MSVC
-    # in this run's local directory, smoke-test it, and copy the executable back to the share.
+    # in this run's local directory, smoke-test it, and copy the result back to the share: the
+    # executable, or a zip of the folder it lies in when the request names one.
     param($Request, [string]$RunDir)
     $source = $Request.drive + '\' + $Request.source_rel
     $out = $Request.drive + '\' + $Request.out_rel
@@ -372,9 +375,16 @@ function Invoke-Build {
     [IO.File]::WriteAllText($launcher, $code, (New-Object System.Text.UTF8Encoding $false))
     $exeName = $Request.name + '.exe'
     $buildDir = Join-Path $RunDir 'build'
-    $nuitkaArgs = @('-m', 'nuitka', '--mode=onefile', '--msvc=latest', '--assume-yes-for-downloads', "--output-dir=$buildDir", "--output-filename=$exeName") + @($Request.nuitka_args) + @($launcher)
+    $mode = 'onefile'
+    $exeDir = $buildDir
+    if ($Request.folder) {
+        $mode = 'standalone'
+        # Nuitka names its folder after the script it compiled, launcher.py.
+        $exeDir = Join-Path $buildDir 'launcher.dist'
+    }
+    $nuitkaArgs = @('-m', 'nuitka', "--mode=$mode", '--msvc=latest', '--assume-yes-for-downloads', "--output-dir=$buildDir", "--output-filename=$exeName") + @($Request.nuitka_args) + @($launcher)
     $rc = Invoke-Streamed -FilePath $python -ArgumentList $nuitkaArgs
-    $exe = Join-Path $buildDir $exeName
+    $exe = Join-Path $exeDir $exeName
     if ($rc -ne 0) {
         return @{ stage = 'build'; rc = $rc; detail = "nuitka exited $rc" }
     }
@@ -385,11 +395,43 @@ function Invoke-Build {
     if ($rc -ne 0) {
         return @{ stage = 'smoke'; rc = $rc; detail = "$exeName --version exited $rc" }
     }
+    $result = $exe
+    if ($Request.folder) {
+        $result = Join-Path $RunDir ($Request.name + '.zip')
+        $packDir = Join-Path $RunDir 'pack'
+        $folder = Join-Path $packDir $Request.folder
+        try {
+            $null = New-Item -ItemType Directory -Force -Path $packDir
+            # Copied, not renamed: a virus scanner can still hold a file of the program that just
+            # ran, which blocks a rename of its folder but not a read.
+            Copy-Item -LiteralPath $exeDir -Destination $folder -Recurse
+        } catch {
+            return @{ stage = 'build'; rc = 1; detail = "copying the built folder to $folder failed: $($_.Exception.Message)" }
+        }
+        # Python's zipfile, not Compress-Archive: the separator that one writes into the names
+        # depends on the host's .NET Framework.
+        $rc = Invoke-Streamed -FilePath $python -ArgumentList @('-I', '-m', 'zipfile', '-c', $result, $folder)
+        if ($rc -ne 0) {
+            return @{ stage = 'build'; rc = $rc; detail = "packing $($Request.folder) exited $rc" }
+        }
+        # The zip is what people get, so the program has to start from an unpacked copy as well.
+        $unpackDir = Join-Path $RunDir 'unpacked'
+        $rc = Invoke-Streamed -FilePath $python -ArgumentList @('-I', '-m', 'zipfile', '-e', $result, $unpackDir)
+        if ($rc -ne 0) {
+            return @{ stage = 'build'; rc = $rc; detail = "unpacking $($Request.name).zip exited $rc" }
+        }
+        $unpacked = Join-Path (Join-Path $unpackDir $Request.folder) $exeName
+        $rc = Invoke-Streamed -FilePath $unpacked -ArgumentList @('--version')
+        if ($rc -ne 0) {
+            return @{ stage = 'smoke'; rc = $rc; detail = "$exeName --version from the unpacked zip exited $rc" }
+        }
+    }
+    $file = Split-Path -Leaf $result
     try {
         $null = New-Item -ItemType Directory -Force -Path $out
-        Copy-Item -LiteralPath $exe -Destination (Join-Path $out $exeName) -Force
+        Copy-Item -LiteralPath $result -Destination (Join-Path $out $file) -Force
     } catch {
-        return @{ stage = 'copy'; rc = 1; detail = "copying $exeName to $out failed: $($_.Exception.Message)" }
+        return @{ stage = 'copy'; rc = 1; detail = "copying $file to $out failed: $($_.Exception.Message)" }
     }
     return @{ stage = 'copy'; rc = 0; detail = '' }
 }

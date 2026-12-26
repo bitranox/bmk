@@ -185,6 +185,8 @@ class BuildAgentRequest(BaseModel):
         python: The Python minor it is compiled on.
         nuitka_requirement: What the build installs as Nuitka (``nuitka>=4.4.1``).
         nuitka_args: Extra Nuitka arguments, passed through verbatim.
+        folder: The one folder inside the zip the executable comes back in; empty when it comes
+            back as a single ``.exe``.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -201,6 +203,7 @@ class BuildAgentRequest(BaseModel):
     python: str
     nuitka_requirement: str
     nuitka_args: tuple[str, ...] = ()
+    folder: str = ""
 
 
 class AgentResult(BaseModel):

@@ -49,6 +49,8 @@ class WindowsBuildRequest(NamedTuple):
         entry_point: The ``module:function`` it runs.
         run_id: Names the agent's run directory and its copied script.
         nuitka_args: Extra Nuitka arguments, passed through verbatim.
+        folder: The one folder inside the ``.zip`` that comes back; empty when the executable
+            itself does.
     """
 
     target: ExeTarget
@@ -58,6 +60,12 @@ class WindowsBuildRequest(NamedTuple):
     entry_point: str
     run_id: str
     nuitka_args: tuple[str, ...] = ()
+    folder: str = ""
+
+    @property
+    def file(self) -> str:
+        """The file the agent copies back to ``out_dir``."""
+        return f"{self.name}.zip" if self.folder else f"{self.name}.exe"
 
 
 def plan_build_request(
@@ -84,6 +92,7 @@ def plan_build_request(
         python=nuitka.python,
         nuitka_requirement=nuitka.requirement,
         nuitka_args=request.nuitka_args,
+        folder=request.folder,
     )
 
 
@@ -137,7 +146,7 @@ def build_windows(
     agent_request = plan_build_request(request, windows=windows, nuitka=nuitka)
     bounded = WindowsSettings.model_validate({**windows.model_dump(), "timeout_seconds": nuitka.timeout_seconds})
     request.out_dir.mkdir(parents=True, exist_ok=True)
-    exe = request.out_dir / f"{request.name}.exe"
+    exe = request.out_dir / request.file
     exe.unlink(missing_ok=True)
     log = _TailSink(sink)
     outcome = runner(bounded, agent_request, password=password, sink=log)

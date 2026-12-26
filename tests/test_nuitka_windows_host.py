@@ -16,11 +16,12 @@ from __future__ import annotations
 import os
 import shutil
 import uuid
+import zipfile
 from pathlib import Path
 
 import pytest
 import rtoml
-from nuitka_e2e_project import ENTRY_POINT, NAME, planned_nuitka_args, write_hello_project
+from nuitka_e2e_project import ENTRY_POINT, NAME, PACKAGE, planned_nuitka_args, write_hello_project
 
 from bmk.adapters.stagerunner.nuitka.settings import NuitkaSettings
 from bmk.adapters.stagerunner.nuitka.source import stage_source
@@ -84,5 +85,43 @@ def test_a_console_script_is_built_into_a_windows_executable_and_copied_back() -
         assert result.path == work / "out" / f"{NAME}.exe"
         assert (work / "out" / f"{NAME}.exe").read_bytes()[:2] == b"MZ"
         assert result.size > 1_000_000
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_a_console_script_is_built_into_a_folder_and_copied_back_as_one_zip() -> None:
+    windows = _windows()
+    work = _share_dir() / f"work-{uuid.uuid4().hex[:12]}"
+    try:
+        project = write_hello_project(work / "proj")
+        stage_source(project, work / "src")
+        request = WindowsBuildRequest(
+            target=ExeTarget.parse("windows-x86_64"),
+            source_dir=work / "src",
+            out_dir=work / "out",
+            name=PACKAGE,
+            entry_point=ENTRY_POINT,
+            run_id=work.name,
+            nuitka_args=planned_nuitka_args(project),
+            folder="hello_exe-0.1.0",
+        )
+
+        result = build_windows(
+            request,
+            windows=windows,
+            nuitka=NuitkaSettings(),
+            runner=SshRemoteRunner(),
+            password=read_password(windows.password_file),
+            sink=CapturingSink(),
+        )
+
+        assert result.ok, f"{result.problem}\n" + "\n".join(result.tail)
+        assert result.path is not None
+        assert result.path == work / "out" / "hello_exe.zip"
+        with zipfile.ZipFile(result.path) as archive:
+            names = archive.namelist()
+            program = archive.read("hello_exe-0.1.0/hello_exe.exe")
+        assert {name.split("/")[0] for name in names} == {"hello_exe-0.1.0"}
+        assert program[:2] == b"MZ"
     finally:
         shutil.rmtree(work, ignore_errors=True)
