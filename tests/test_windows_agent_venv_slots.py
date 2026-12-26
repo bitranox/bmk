@@ -21,6 +21,8 @@ if TYPE_CHECKING:
 
 #: Longer than any test here can take, so a run that waited for a holder's slot could not end in time.
 _HOLD_MS = 600_000
+#: A run that waits for a while and then takes its own venv after all needs longer than this.
+_WITHOUT_WAITING_SECONDS = 30.0
 _NAME = "demo-0123456789"
 
 pytestmark = [
@@ -58,7 +60,9 @@ def test_a_second_run_of_the_same_checkout_takes_its_own_venv_without_waiting(tm
     holder = _start(root, hold_ms=_HOLD_MS, log=tmp_path / "holder.log")
     try:
         first = _venv_of(holder)
-        second = _run_once(root, tmp_path / "second.log")
+        second_run = _start(root, hold_ms=0, log=tmp_path / "second.log")
+        assert second_run.finish(within=_WITHOUT_WAITING_SECONDS) == 0, second_run.output()
+        second = _venv_of(second_run)
     finally:
         holder.stop()
     assert first == str(root / _NAME)

@@ -92,7 +92,7 @@ if [ -n "${BMK_FOLDER:-}" ]; then
     tar -C /tmp/unpacked -xzf /tmp/"$file"
     failure="$program --version from the unpacked $file failed"
     (cd /tmp/unpacked/"$BMK_FOLDER" && ./"$program" --version)
-    failure=
+    failure="reading the glibc version failed"
     built=/tmp/$file
 else
     /tmp/build/"$name" --version
@@ -106,6 +106,9 @@ fi
 cp "$built" /out/"$file"
 # The container runs as root (apt-get needs it); hand the file back to whoever asked for it.
 if [ -n "${BMK_OWNER:-}" ]; then
+    if [ -n "${BMK_FOLDER:-}" ]; then
+        failure="giving $file its owner failed"
+    fi
     chown "$BMK_OWNER" /out/"$file"
 fi
 printf '\nBMK_NUITKA_RESULT glibc=%s file=%s\n' "$glibc" "$file"

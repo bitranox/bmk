@@ -54,14 +54,14 @@ class PwshRun:
         """The first group of the first line matching ``pattern``, waited for within the deadline."""
         return self._wait_for(pattern, until=self._start() + DEADLINE_SECONDS)
 
-    def finish(self) -> int:
-        """Its exit code, once it ends within the deadline."""
-        remaining = self._start() + DEADLINE_SECONDS - time.monotonic()
+    def finish(self, *, within: float = DEADLINE_SECONDS) -> int:
+        """Its exit code, once it ends ``within`` that many seconds of its script's first line."""
+        remaining = self._start() + within - time.monotonic()
         try:
             return self.process.wait(timeout=max(remaining, 0.0))
         except subprocess.TimeoutExpired:
             self.stop()
-            message = f"still running {DEADLINE_SECONDS} s after its script began: {self._text()}"
+            message = f"still running {within} s after its script began: {self._text()}"
             raise AssertionError(message) from None
 
     def stop(self) -> None:

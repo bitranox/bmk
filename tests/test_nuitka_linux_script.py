@@ -57,12 +57,15 @@ cp "{stubs}/program" "$out${{dist:-}}/$file"
 {nuitka_end}
 """
 
-#: The real tar, unless a test wants this step to fail.
-_TAR = """\
+
+def _failing(tool: str, *, on: str) -> dict[str, str]:
+    """A stand-in for ``tool`` that fails when ``on`` is among its arguments, and is the real one otherwise."""
+    text = f"""\
 #!/bin/sh
-case "$*" in *"{fails_on}"*) echo "tar: No space left on device" >&2; exit 2 ;; esac
-exec /usr/bin/env PATH=/usr/bin:/bin tar "$@"
+case "$*" in *"{on}"*) echo "{tool}: No space left on device" >&2; exit 2 ;; esac
+exec /usr/bin/env PATH=/usr/bin:/bin {tool} "$@"
 """
+    return {tool: text}
 
 
 class _ScriptOnThisMachine:
@@ -88,16 +91,16 @@ class _ScriptOnThisMachine:
 
 
 def _build(
-    tmp_path: Path, program: str, *, folder: str = _FOLDER, nuitka_end: str = "", tar_fails_on: str = "no such step"
+    tmp_path: Path, program: str, *, folder: str = _FOLDER, nuitka_end: str = "", broken: dict[str, str] | None = None
 ) -> tuple[BuildResult, str]:
     """Build a project whose compiled program is the shell script ``program``; the result and the log."""
     stubs = tmp_path / "stubs"
     texts = {
         "uv": _UV.format(stubs=stubs),
         "python": _PYTHON.format(stubs=stubs, nuitka_end=nuitka_end),
-        "tar": _TAR.format(fails_on=tar_fails_on),
         "gcc": "#!/bin/sh\n",
         "program": f"#!/bin/sh\n{program}\n",
+        **(broken or {}),
     }
     for directory in (stubs, tmp_path / "tmp", tmp_path / "proj"):
         directory.mkdir()
@@ -112,6 +115,7 @@ def _build(
         entry_point="mytool.cli:main",
         container="bmk-nuitka-script",
         folder=folder,
+        owner="1:1" if "chown" in (broken or {}) else "",
     )
     sink = CapturingSink()
     settings = NuitkaSettings(timeout_seconds=60)
@@ -162,30 +166,43 @@ def test_a_program_printing_a_result_line_does_not_replace_the_script_s_own(tmp_
 
 
 @pytest.mark.parametrize(
-    ("program", "nuitka_end", "tar_fails_on", "problem"),
+    ("program", "nuitka_end", "broken", "problem"),
     [
-        (_VERSION, "exit 3", "no such step", "Nuitka failed (the build container exited 3)"),
+        (_VERSION, "exit 3", {}, "Nuitka failed (the build container exited 3)"),
         (
             _VERSION,
             'rm "$out$dist/$file"',
-            "no such step",
+            {},
             "Nuitka wrote no mytool.bin (the build container exited 1)",
         ),
-        (_VERSION, "", "-czf", "packing mytool-1.2.3 failed (the build container exited 2)"),
-        (_VERSION, "", "-xzf", "unpacking mytool.tar.gz failed (the build container exited 2)"),
+        (_VERSION, "", _failing("tar", on="-czf"), "packing mytool-1.2.3 failed (the build container exited 2)"),
+        (_VERSION, "", _failing("tar", on="-xzf"), "unpacking mytool.tar.gz failed (the build container exited 2)"),
         (
             "printf 'no display'; exit 5",
             "",
-            "no such step",
+            {},
             "mytool.bin --version from the unpacked mytool.tar.gz failed (the build container exited 5)",
         ),
+        (_VERSION, 'rm "$0"', {}, "reading the glibc version failed (the build container exited 127)"),
+        (
+            _VERSION,
+            "",
+            _failing("cp", on="/out/mytool.tar.gz"),
+            "copying mytool.tar.gz to the output directory failed (the build container exited 2)",
+        ),
+        (
+            _VERSION,
+            "",
+            _failing("chown", on="/out/mytool.tar.gz"),
+            "giving mytool.tar.gz its owner failed (the build container exited 2)",
+        ),
     ],
-    ids=["compile", "no-program", "pack", "unpack", "start"],
+    ids=["compile", "no-program", "pack", "unpack", "start", "glibc", "copy", "owner"],
 )
 def test_a_failed_step_of_a_folder_build_is_named(
-    tmp_path: Path, program: str, nuitka_end: str, tar_fails_on: str, problem: str
+    tmp_path: Path, program: str, nuitka_end: str, broken: dict[str, str], problem: str
 ) -> None:
-    result, log = _build(tmp_path, program, nuitka_end=nuitka_end, tar_fails_on=tar_fails_on)
+    result, log = _build(tmp_path, program, nuitka_end=nuitka_end, broken=broken)
 
     assert result.problem == problem, log
     assert "BMK_NUITKA_FAILED" not in log + "\n".join(result.tail)

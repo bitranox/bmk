@@ -69,7 +69,7 @@ it needs. `SHA256SUMS`, `release.json` and the upload treat the archive like any
 Each task is test first, ends with `make test` and one commit.
 
 - [x] **1. Names and settings.** `ExeForm` (`onefile`, `folder`) in `domain/enums.py`; `form` in
-  `asset_name` and `version_name_problem` (`domain/exe_target.py`); the `form` key and the
+  `version_name_problem` and `folder_asset_name` (decision 11; `domain/exe_target.py`); the `form` key and the
   `--output-folder-name` refusal in `nuitka/settings.py`; `form` in `BuildPlan` (`nuitka/plan.py`).
   Tests: both names per system, the 98 and 105 limits at and one past the edge, a bad `form`, the
   refusal per form and abbreviated, no `form` key gives `onefile`.
