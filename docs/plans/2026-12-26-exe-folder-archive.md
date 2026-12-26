@@ -86,7 +86,7 @@ Each task is test first, ends with `make test` and one commit.
   `docs/systemdesign/module_reference.md`, `README.md`, `CHANGELOG.md`, and the `devops-bmk` skill page,
   which today says bmk has no folder build. The skill's copy in the bitranox-skills repository follows
   with the release.
-- [ ] **6. Proof.** Build sysdelta for Windows with `form = "folder"` from a scratch copy, unpack it and
+- [x] **6. Proof.** Build sysdelta for Windows with `form = "folder"` from a scratch copy, unpack it and
   run it; then one review of the whole branch and its fixes.
 
 ## Limits
