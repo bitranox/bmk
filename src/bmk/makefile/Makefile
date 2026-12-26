@@ -342,7 +342,7 @@ coverage cov: _ensure_bmk
 # ──────────────────────────────────────────────────────────────
 
 .PHONY: build-exe
-build-exe: _ensure_bmk  ## Compile onefile executables with Nuitka (TARGET=linux-x86_64-debian: only those targets)
+build-exe: _ensure_bmk  ## Compile standalone executables with Nuitka (TARGET=linux-x86_64-debian: only those targets)
 	$(BMK) build-exe $(foreach t,$(TARGET),--target $(t)) $(ARGS)
 
 .PHONY: build bld

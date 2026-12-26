@@ -202,13 +202,16 @@ suite on this machine, since a pipeline without either would pass with no test r
 
 ### build-exe
 
-Compile the project into onefile executables with [Nuitka](https://nuitka.net). It builds the
+Compile the project into standalone executables with [Nuitka](https://nuitka.net). It builds the
 targets the project's `[tool.bmk.nuitka]` table lists (see
 [pyproject-reference.md](pyproject-reference.md#executables-toolbmknuitka)), or only the ones
 `--target` names, listed in the table or not. A project without the table can still test-build with
 `--target`; the executable then runs the first `[project.scripts]` entry, or the one `--entry` names.
 A table with `executables` builds each of them for every target; `--entry NAME` builds only that
 one, with its own `nuitka-args` when the table lists it.
+
+Each executable is one file, or with `form = "folder"` in the table a folder packed as one `.zip`
+(Windows) or `.tar.gz` (Linux). A project without the table always builds one file.
 
 Targets are `<os>-<arch>[-<base>]`:
 
@@ -225,16 +228,17 @@ A Linux binary runs on the glibc it was linked against and every newer one, so a
 reaches older distributions and a Debian build the newest. Each Linux target runs in its own docker
 container: the project's files (tracked plus untracked-not-ignored, as they are in the working
 tree) are copied in, a venv is synced from `uv.lock` (`uv sync --frozen --no-dev`, or a plain
-install when there is no lock), Nuitka compiles in onefile mode, and the result must answer
-`--version` before it counts. The glibc in the file name is read inside the container. The Windows
-target goes through the same share and agent as [test-windows](#test-windows) and is smoke-tested
+install when there is no lock), Nuitka compiles, and the result must answer
+`--version` before it counts (a folder once more from an unpacked copy of its archive).
+The glibc in the file name is read inside the container. The Windows target goes through the same share and agent as [test-windows](#test-windows) and is smoke-tested
 the same way on the Windows host. A window program (`--windows-console-mode=disable`) gets the same
 smoke test, so it must exit 0 on `--version` without a console.
 
 Every executable is compiled on ONE Python minor, `nuitka.python` (default `3.15`), and the project
 must declare its `Programming Language :: Python :: X.Y` classifier; without it nothing builds.
 
-File names are `<entry>-<version>-windows-x86_64.exe` and `<entry>-<version>-linux-x86_64-glibc<X.Y>`.
+File names are `<entry>-<version>-windows-x86_64.exe` and `<entry>-<version>-linux-x86_64-glibc<X.Y>`;
+a folder's archive ends in `.zip` or `.tar.gz` instead.
 A build from a working tree with uncommitted changes carries `+dirty` after the version
 (`mytool-1.2.3+dirty-linux-x86_64-glibc2.41`), so it cannot pass for a release file, and is never
 cached. A clean tree's build is cached in `<git common dir>/bmk/nuitka/cache`, one entry per
@@ -248,8 +252,8 @@ An executable's name (its `[project.scripts]` key) names its files, so it must b
 name: it starts with a letter or digit, holds only letters, digits and `. _ + -`, and is at most 64
 characters. Any other name is refused before anything is built, exit 78, whether it comes from the
 table, an `executables` item, `--entry` or the first `[project.scripts]` name. The version goes into
-the file names too, so one with an epoch (`1!2.0`) or over 105 characters is refused before
-anything is built, exit 22.
+the file names too, so one with an epoch (`1!2.0`) or over 105 characters (98 with
+`form = "folder"`) is refused before anything is built, exit 22.
 
 Output is a JSON manifest (`ok`, `entry`, `entries`, `version`, `dirty`, `assets` with `entry`,
 `target`, `file`, `glibc`, `size` and `sha256`, and `failed` with each failure's `entry`, `target`,

@@ -53,7 +53,8 @@ Requires [uv](https://docs.astral.sh/uv/) (there is no pip fallback) and Python 
 - **Batteries included.** Formatting and linting, type-checking, security and vulnerability
   audits, import-contract checks, tests with coverage, the same tests on a Windows host, shell
   and PowerShell linting, version bumping, tagging, releases on GitHub or a Gitea (CI publishes to PyPI),
-  onefile executables built with Nuitka and attached to a release, and Codecov upload.
+  standalone executables (one file or a folder) built with Nuitka and attached to a release, and
+  Codecov upload.
 
 ## Documentation
 

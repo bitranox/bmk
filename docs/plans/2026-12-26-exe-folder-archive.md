@@ -20,7 +20,7 @@ form = "folder"      # default "onefile"
 | `onefile` | `mytool-1.2.3-windows-x86_64.exe` | `mytool-1.2.3-linux-x86_64-glibc2.28`        |
 | `folder`  | `mytool-1.2.3-windows-x86_64.zip` | `mytool-1.2.3-linux-x86_64-glibc2.28.tar.gz` |
 
-The archive holds one top folder, `mytool-1.2.3/`, with `mytool.exe` (Linux: `mytool`) and the files
+The archive holds one top folder, `mytool-1.2.3/`, with `mytool.exe` (Linux: `mytool.bin`) and the files
 it needs. `SHA256SUMS`, `release.json` and the upload treat the archive like any other asset.
 
 ## Decisions
@@ -37,11 +37,15 @@ it needs. `SHA256SUMS`, `release.json` and the upload treat the archive like any
 6. **The cache key names the form only when it is `folder`**, so no cached onefile build is rebuilt.
 7. **`--output-folder-name` is refused in `nuitka-args` with `form = "folder"`**, also abbreviated: it
    would move the folder bmk packs. With onefile it stays accepted, as today. `--mode`, `--onefile`
-   and `--standalone` stay refused in both forms; the message now points at `form`.
+   and `--standalone` stay refused in both forms; with `folder` the message says so.
 8. **A version may have 98 characters with `folder`** (105 with onefile), because `.tar.gz` makes the
    longest file name 7 characters longer.
 9. **Two executables in one project give two archives**, each with its own folder. Sharing one folder
    needs Nuitka's multi-program build and is not part of this.
+10. **On Linux the program in the folder is `<entry>.bin`**, on Windows `<entry>.exe`. Measured: with
+    a program named like the package whose data files it ships, Nuitka stops with "data file to be
+    placed in distribution as 'mytool' conflicts with executable 'mytool'". `.bin` is Nuitka's own
+    default ending.
 
 ## What can go wrong, and what happens
 
@@ -60,21 +64,21 @@ it needs. `SHA256SUMS`, `release.json` and the upload treat the archive like any
 
 Each task is test first, ends with `make test` and one commit.
 
-- [ ] **1. Names and settings.** `ExeForm` (`onefile`, `folder`) in `domain/enums.py`; `form` in
+- [x] **1. Names and settings.** `ExeForm` (`onefile`, `folder`) in `domain/enums.py`; `form` in
   `asset_name` and `version_name_problem` (`domain/exe_target.py`); the `form` key and the
   `--output-folder-name` refusal in `nuitka/settings.py`; `form` in `BuildPlan` (`nuitka/plan.py`).
   Tests: both names per system, the 98 and 105 limits at and one past the edge, a bad `form`, the
   refusal per form and abbreviated, no `form` key gives `onefile`.
-- [ ] **2. Carrying it through.** `form` in `cache_key`, `run_builds`, `DispatchingBuilder` and the
+- [x] **2. Carrying it through.** `form` in `cache_key`, `run_builds`, `DispatchingBuilder` and the
   release-notes line ("unpack it and run `mytool.exe`"). Tests: the onefile key equals a key recorded
   from today's code, the folder key differs, a folder asset passes through cache, `release.json` and
   the upload list.
-- [ ] **3. Linux build.** `linux_build.sh` and `linux.py`: standalone build, pack, unpack, `--version`,
+- [x] **3. Linux build.** `linux_build.sh` and `linux.py`: standalone build, pack, unpack, `--version`,
   copy out. Tests: the command line, the result line, and a real docker build whose archive is
   unpacked and run (exec bit and top folder checked).
-- [ ] **4. Windows build.** `BuildAgentRequest`, `windows.py` and `agent.ps1`: the same steps. Tests: the
+- [x] **4. Windows build.** `BuildAgentRequest`, `windows.py` and `agent.ps1`: the same steps. Tests: the
   request, a stale archive, a missing archive, and a real build on the Windows host.
-- [ ] **5. Documents.** `docs/pyproject-reference.md`, `docs/cli-reference.md`, `docs/make-targets.md`,
+- [x] **5. Documents.** `docs/pyproject-reference.md`, `docs/cli-reference.md`, `docs/make-targets.md`,
   `docs/systemdesign/module_reference.md`, `README.md`, `CHANGELOG.md`, and the `devops-bmk` skill page,
   which today says bmk has no folder build. The skill's copy in the bitranox-skills repository follows
   with the release.

@@ -68,7 +68,7 @@ def cli_build_exe(
     list_targets: bool,
     human: bool,
 ) -> None:
-    """Compile the project into onefile executables with Nuitka.
+    """Compile the project into standalone executables with Nuitka.
 
     Targets are <os>-<arch>[-<base>]: windows-x86_64, linux-x86_64-manylinux,
     linux-x86_64-manylinux_2_<N>, linux-x86_64-debian, linux-x86_64-debian-<codename>. Each Linux

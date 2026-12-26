@@ -131,7 +131,7 @@ cooldown = "7 days"
 # [nuitka] - standalone executables (`bmk build-exe`, attached by `make release`)
 # ==============================================================================
 #
-# A project that lists targets under [tool.bmk.nuitka] in its pyproject.toml gets onefile
+# A project that lists targets under [tool.bmk.nuitka] in its pyproject.toml gets standalone
 # executables compiled with Nuitka: Linux targets in a docker container (manylinux for the
 # oldest glibc, the newest Debian stable for its glibc), Windows on the host of [windows]
 # above with MSVC. `make release` builds every listed target before it pushes anything and
@@ -214,9 +214,9 @@ cooldown = "7 days"
 #
 # Read only by `build-exe` and `release` (optional; full detail in
 # docs/pyproject-reference.md):
-#   [tool.bmk.nuitka]                     -> onefile executables built with Nuitka and
+#   [tool.bmk.nuitka]                     -> standalone executables built with Nuitka and
 #                                            attached to a release: targets (required),
-#                                            entry, or executables (a list of
+#                                            form ("onefile" or "folder"), entry, or executables (a list of
 #                                            { entry, nuitka-args } for several), nuitka-args,
 #                                            include-package-data. How they build is set in
 #                                            the [nuitka] section above.

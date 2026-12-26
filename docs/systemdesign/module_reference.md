@@ -135,13 +135,13 @@ lib_layered_config and btx_lib_mail. The gate tools it drives are listed in Cont
 ## Related Files
 
 ### Domain Layer
-- `src/bmk/domain/enums.py`  -  Type-safe enums (OutputFormat, ToolOutputFormat, BumpPart, DeployTarget)
+- `src/bmk/domain/enums.py`  -  Type-safe enums (OutputFormat, ToolOutputFormat, BumpPart, DeployTarget, ExeForm)
 - `src/bmk/domain/errors.py`  -  Domain exceptions (ConfigurationError, DeliveryError, InvalidRecipientError,
   InvalidProjectVersionError)
 - `src/bmk/domain/stages.py`  -  Pure stage-ordering primitives shared by the CLI and the stage-runner engine
 - `src/bmk/domain/version.py`  -  PEP 440 rules for a project's own version (release gate, bump, plugin sync)
 - `src/bmk/domain/exe_target.py`  -  Executable targets (`ExeTarget`, `ExeTargetError`) and the rules for
-  file names: `entry_name_problem`, `version_name_problem`, `asset_name`
+  file names: `entry_name_problem`, `version_name_problem`, `asset_name`, `folder_asset_name`
 
 ### Application Layer
 - `src/bmk/application/ports.py`  -  Callable Protocol definitions for adapter functions

@@ -6,6 +6,13 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Added
+
+- `form = "folder"` in `[tool.bmk.nuitka]`: `make build-exe` and `make release` then build a folder
+  with the program and its libraries instead of a single file, packed as one `.zip` (Windows) or
+  `.tar.gz` (Linux). The program starts without unpacking itself first. bmk also runs it from an
+  unpacked copy of the archive before the build counts. The default stays `"onefile"`.
+
 ## [3.43.1] - 2026-12-25
 
 ### Fixed

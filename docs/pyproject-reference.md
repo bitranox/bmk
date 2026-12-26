@@ -313,6 +313,7 @@ targets = [
     "linux-x86_64-manylinux",   # oldest glibc (manylinux_2_28: Debian 10, RHEL 8 and newer)
     "linux-x86_64-debian",      # the newest Debian stable's glibc
 ]
+form = "onefile"                # optional: "onefile" (the default) or "folder"
 entry = "mytool"                # optional: a [project.scripts] name; default the first one
 nuitka-args = ["--lto=no"]      # optional: extra Nuitka flags, a value as --name=value
 include-package-data = true     # optional: ship the entry package's data files (the default)
@@ -321,9 +322,10 @@ include-package-data = true     # optional: ship the entry package's data files 
 | Key | Default | Meaning |
 |---|---|---|
 | `targets` | required, at least one | Target names, each once: `windows-x86_64`, `linux-x86_64-manylinux`, `linux-x86_64-manylinux_2_<N>`, `linux-x86_64-debian`, `linux-x86_64-debian-<codename>`. An `aarch64` target is accepted here and refused when it would build. |
+| `form` | `"onefile"` | What every executable of the table is. `"onefile"`: one file that unpacks itself to a temporary folder at each start. `"folder"`: a folder holding the program and its libraries, packed as one `.zip` (Windows) or `.tar.gz` (Linux); see below. Any other value is refused. |
 | `entry` | the first `[project.scripts]` entry | The console script the executable runs. Its value must be `module:function` (no extras, no attribute after the colon). Its name names the executable's files, so it must be a plain file name: a letter or digit first, then only letters, digits and `. _ + -`, at most 64 characters. Not together with `executables`. |
 | `executables` | one executable, from `entry` | Several executables, each built for every target: a list of tables with `entry` (required, a `[project.scripts]` name, each listed once, also when two differ only in case, a plain file name as for `entry`) and `nuitka-args` (optional, passed after the table's own `nuitka-args`, the same flags refused). An empty list or an unknown key in an item is refused. |
-| `nuitka-args` | none | Extra Nuitka arguments for every executable, at most 256, none empty. Refused, since bmk sets them: `--mode`, `--onefile`, `--standalone`, `--output-dir`, `--output-filename` (or `-o`), `--main`, `--script-name` and `--main-entry-point`, also abbreviated as Nuitka reads them (`--output-fi`), and a bare word or `--`, which Nuitka would read as the file to compile. Write a value as `--name=value`. |
+| `nuitka-args` | none | Extra Nuitka arguments for every executable, at most 256, none empty. Refused, since bmk sets them: `--mode`, `--onefile`, `--standalone`, `--output-dir`, `--output-filename` (or `-o`), `--main`, `--script-name` and `--main-entry-point`, also abbreviated as Nuitka reads them (`--output-fi`), and a bare word or `--`, which Nuitka would read as the file to compile. With `form = "folder"` also `--output-folder-name`. Write a value as `--name=value`. |
 | `include-package-data` | `true` | bmk passes `--include-package-data=<package>` for the top-level package of each entry point, so a package that reads its own data files at run time (a `defaultconfig.toml`) works compiled. `false` leaves it out; a `nuitka-args` entry for that package, with or without a `:pattern`, in the table or in the executable's own list, replaces bmk's. |
 
 A project that ships two executables from the same code, such as a console program and a window
@@ -343,6 +345,20 @@ Each executable's files are named after its entry (`mytool-1.2.3-windows-x86_64.
 `mytoolw-1.2.3-windows-x86_64.exe`). Every build runs the executable once with `--version` and
 fails that target when it does not exit 0, so a window program must also exit 0 on `--version`
 without a console.
+
+With `form = "folder"` the people who download the executable unpack one archive and start the
+program in it. It starts without unpacking anything first. Each archive holds one folder with the
+version in its name, so a new version never mixes with an old one:
+
+| Archive | Start |
+|---|---|
+| `mytool-1.2.3-windows-x86_64.zip` | `mytool-1.2.3\mytool.exe` |
+| `mytool-1.2.3-linux-x86_64-glibc2.28.tar.gz` | `mytool-1.2.3/mytool.bin` |
+
+On Linux the program ends in `.bin`, because the data files of a package `mytool` lie in a folder
+`mytool` beside it and one folder cannot hold two entries of that name. bmk runs `--version` twice:
+in the build folder and from an unpacked copy of the finished archive. With several `executables`
+each gets its own archive. A version may have at most 98 characters (105 with `onefile`).
 
 Unlike the rest of this page, this table is strict: an unknown or misspelt key, a malformed value
 or an unknown target is refused (`bmk build-exe` exits 78, `make release` stops before it pushes)
