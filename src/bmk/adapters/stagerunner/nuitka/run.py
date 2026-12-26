@@ -22,7 +22,8 @@ from __future__ import annotations
 import shutil
 from typing import TYPE_CHECKING, NamedTuple, Protocol
 
-from bmk.domain.exe_target import ExeTargetError, asset_name
+from bmk.domain.enums import ExeForm
+from bmk.domain.exe_target import ExeTargetError, asset_name, folder_asset_name
 
 from .source import stage_source
 
@@ -148,8 +149,9 @@ def _build_one(
     """Move a successful binary under its asset name, or say why there is none."""
     if not result.ok or result.path is None:
         return FailedTarget(entry, target, result.problem or "the build produced no binary", result.tail)
+    named = folder_asset_name if plan.form is ExeForm.FOLDER else asset_name
     try:
-        name = asset_name(entry, plan.version, target, glibc=result.glibc or None, dirty=plan.dirty)
+        name = named(entry, plan.version, target, glibc=result.glibc or None, dirty=plan.dirty)
     except ExeTargetError as exc:
         return FailedTarget(entry, target, str(exc), result.tail)
     earlier = next((asset for asset in built if asset.path.name == name), None)

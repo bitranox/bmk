@@ -40,7 +40,7 @@ if TYPE_CHECKING:
     from .run import BuiltAsset
     from .settings import NuitkaSettings
 
-__all__ = ["ReleaseBuildAction"]
+__all__ = ["ReleaseBuildAction", "staged_asset"]
 
 
 class ReleaseBuildAction:
@@ -107,17 +107,29 @@ class ReleaseBuildAction:
             sink=stream,
         )
         if not outcome.report.failed:
-            assets = tuple(_staged_asset(asset, settings) for asset in outcome.report.built)
+            assets = tuple(
+                staged_asset(asset, settings, folder=outcome.plan.folder(asset.entry)) for asset in outcome.report.built
+            )
             write_staged(staging, StagedRelease(tree=outcome.tree, version=outcome.plan.version, assets=assets))
         return outcome
 
 
-def _staged_asset(asset: BuiltAsset, settings: NuitkaSettings) -> StagedAsset:
-    """The manifest entry for one built executable, with its release-notes line."""
+def staged_asset(asset: BuiltAsset, settings: NuitkaSettings, *, folder: str) -> StagedAsset:
+    """The manifest entry for one built executable, with its release-notes line.
+
+    Args:
+        asset: The built executable.
+        settings: bmk's ``[nuitka]`` section, which names the image it was built in.
+        folder: The folder inside its archive; empty when the asset is the executable itself.
+    """
     name = asset.path.name
     if asset.target.os is ExeOS.WINDOWS:
         note = f"`{name}`: Windows x86_64"
+        start = f"{folder}\\{asset.entry}.exe"
     else:
         image = image_for(asset.target, settings)
         note = f"`{name}`: Linux x86_64, needs glibc {asset.glibc} or newer (built on {image})"
+        start = f"{folder}/{asset.entry}.bin"
+    if folder:
+        note += f"; unpack it and run `{start}`"
     return StagedAsset(file=name, target=asset.target.name, size=asset.size, sha256=asset.sha256, note=note)

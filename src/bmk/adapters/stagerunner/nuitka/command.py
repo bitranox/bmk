@@ -280,6 +280,7 @@ def _entry_builders(
                 entry=executable.entry,
                 entry_point=executable.entry_point,
                 nuitka_args=executable.nuitka_args,
+                folder=plan.folder(executable.entry),
             )
             builder = CachedBuilder(builder, entry_dir=cache_root / key)
         builders[executable.entry] = builder

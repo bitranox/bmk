@@ -67,7 +67,7 @@ class _Facts(BaseModel):
 
 
 def cache_key(
-    tree: str, *, settings: NuitkaSettings, entry: str, entry_point: str, nuitka_args: tuple[str, ...]
+    tree: str, *, settings: NuitkaSettings, entry: str, entry_point: str, nuitka_args: tuple[str, ...], folder: str = ""
 ) -> str:
     """The cache entry name for one executable of a clean tree built with these settings.
 
@@ -77,6 +77,7 @@ def cache_key(
         entry: The executable's name, the console script it runs.
         entry_point: The ``module:function`` the executable runs.
         nuitka_args: The executable's extra Nuitka arguments.
+        folder: The folder inside the executable's archive; empty for a onefile build.
 
     Returns:
         ``<first 12 characters of the tree hash>-<16 hex digits over the settings>``.
@@ -89,7 +90,7 @@ def cache_key(
         >>> key == cache_key("a" * 40, settings=NuitkaSettings(), entry="toolw", entry_point="m:f", nuitka_args=())
         False
     """
-    shaping = {
+    shaping: dict[str, str | list[str]] = {
         "tree": tree,
         "python": settings.python,
         "nuitka": settings.nuitka,
@@ -99,6 +100,8 @@ def cache_key(
         "entry_point": entry_point,
         "nuitka_args": list(nuitka_args),
     }
+    if folder:  # absent, not empty: a onefile build keeps the key it had before folders existed
+        shaping["folder"] = folder
     # Keys sorted, compact separators: the key must stay byte-stable across releases, or every
     # cached binary is rebuilt once.
     digest = hashlib.sha256(pydantic_core.to_json(dict(sorted(shaping.items())))).hexdigest()

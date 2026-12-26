@@ -83,6 +83,15 @@ class BuildPlan(NamedTuple):
     dirty: bool
     form: ExeForm = ExeForm.ONEFILE
 
+    def folder(self, entry: str) -> str:
+        """The one folder inside ``entry``'s archive; empty when executables are single files.
+
+        The version in the name keeps a new version unpacked beside an old one apart from it.
+        """
+        if self.form is ExeForm.ONEFILE:
+            return ""
+        return f"{entry}-{self.version}{'+dirty' if self.dirty else ''}"
+
 
 def plan_build(
     config: PyprojectConfig,
