@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, NamedTuple
 
-from bmk.domain.enums import ExeArch, ExeOS
+from bmk.domain.enums import ExeArch, ExeForm, ExeOS
 from bmk.domain.errors import ConfigurationError, InvalidProjectVersionError, RefusalError
 from bmk.domain.exe_target import ExeTarget, ExeTargetError, version_name_problem
 from bmk.domain.version import parse_project_version
@@ -74,12 +74,14 @@ class BuildPlan(NamedTuple):
         executables: The executables, in the order they were listed; each is built for every target.
         version: The project's version.
         dirty: The working tree has uncommitted changes, so the assets carry ``+dirty``.
+        form: Whether every executable is one file or a folder in an archive.
     """
 
     targets: tuple[ExeTarget, ...]
     executables: tuple[ExecutablePlan, ...]
     version: str
     dirty: bool
+    form: ExeForm = ExeForm.ONEFILE
 
 
 def plan_build(
@@ -109,7 +111,7 @@ def plan_build(
         ConfigurationError: No targets, a malformed or repeated target, a malformed table, or
             an entry that is not a console script.
         InvalidProjectVersionError: ``[project].version`` is not one bmk would release, or one
-            an executable's file names cannot carry (an epoch, or over 105 characters).
+            an executable's file names cannot carry (an epoch, or over 105 characters, 98 for a folder).
         RefusalError: The project does not declare the build minor, or a target has no build
             path on this machine.
     """
@@ -121,7 +123,8 @@ def plan_build(
     # The version names every executable, so it must be one bmk also tags and releases, and one
     # every asset name can carry; the second is asked here so no build fails on its file name.
     version = str(parse_project_version(config.project.version))
-    version_problem = version_name_problem(version)
+    form = table.form if table else ExeForm.ONEFILE
+    version_problem = version_name_problem(version, form=form)
     if version_problem is not None:
         raise InvalidProjectVersionError(f'"{version}" {version_problem}')
     chosen = _chosen_executables(table, entry=entry, scripts=scripts)
@@ -134,6 +137,7 @@ def plan_build(
         executables=tuple(_executable_plan(executable, shared, with_data=with_data) for executable in chosen),
         version=version,
         dirty=dirty,
+        form=form,
     )
 
 

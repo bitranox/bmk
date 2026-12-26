@@ -400,7 +400,7 @@ def test_a_bmk_section_value_of_the_wrong_type_is_refused_in_bmk_s_words(timeout
     )
 
 
-_TABLE_KEYS = "targets, entry, executables, nuitka-args, include-package-data"
+_TABLE_KEYS = "targets, entry, form, executables, nuitka-args, include-package-data"
 #: Every refusal of the table that is not a wrong-type one, and the line bmk prints for it.
 _TABLE_REFUSALS: list[tuple[dict[str, Any], str]] = [
     (

@@ -296,6 +296,21 @@ class ExeArch(str, Enum):
     AARCH64 = "aarch64"
 
 
+class ExeForm(str, Enum):
+    """How an executable built by ``bmk build-exe`` is delivered.
+
+    ``ONEFILE`` is one executable that unpacks itself into a temporary folder at every start.
+    ``FOLDER`` is one archive holding the program's folder, which runs from where it is unpacked.
+
+    Example:
+        >>> ExeForm("folder")
+        <ExeForm.FOLDER: 'folder'>
+    """
+
+    ONEFILE = "onefile"
+    FOLDER = "folder"
+
+
 class LinuxBase(str, Enum):
     """The image family a Linux executable is built in, which decides the glibc it needs.
 
@@ -316,6 +331,7 @@ __all__ = [
     "BumpPart",
     "DeployTarget",
     "ExeArch",
+    "ExeForm",
     "ExeOS",
     "LinuxBase",
     "OutputFormat",

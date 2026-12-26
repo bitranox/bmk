@@ -30,11 +30,13 @@ from pydantic import (
     StrictBool,
     StrictInt,
     ValidationError,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
 
 from bmk.adapters.stagerunner.validation_words import model_keys, refusal_line, value_kind
+from bmk.domain.enums import ExeForm
 from bmk.domain.errors import ConfigurationError, RefusalError
 from bmk.domain.exe_target import ExeTarget, entry_name_problem
 
@@ -50,7 +52,7 @@ __all__ = [
 
 _TABLE = "[tool.bmk.nuitka]"
 # bmk decides the build's form, where it lands and which file it compiles; a project flag for any
-# of them would silently fight the onefile build, the asset name, the cache or the launcher, so it
+# of them would silently fight the build, the asset name, the cache or the launcher, so it
 # is refused instead, with why.
 _OWN_FORM = "onefile, its own output directory and file name"
 _OWN_ENTRY = "it compiles its own launcher for the entry"
@@ -63,6 +65,12 @@ _RESERVED_ARGS = {
     "--main": _OWN_ENTRY,
     "--script-name": _OWN_ENTRY,
     "--main-entry-point": _OWN_ENTRY,
+}
+# A folder build also fixes the name of the folder it packs, which onefile only uses on the way.
+_OWN_FOLDER = 'form = "folder", its own output directory, folder and file name'
+_RESERVED_ARGS_FOLDER = {
+    **{flag: _OWN_FOLDER if why == _OWN_FORM else why for flag, why in _RESERVED_ARGS.items()},
+    "--output-folder-name": _OWN_FOLDER,
 }
 # Nuitka's short options (4.4.1: -h, -j, -o): -o is --output-filename, and -j and -o take a value,
 # attached (-j4) or as the next argument (-j 4).
@@ -102,6 +110,14 @@ def _argument_list(value: object) -> object:
     return _list_of("strings", '["--lto=no"]', value)
 
 
+def _form(value: object) -> object:
+    allowed = " or ".join(f'"{form.value}"' for form in ExeForm)
+    if isinstance(value, str) and value in {form.value for form in ExeForm}:
+        return ExeForm(value)
+    msg = f"must be {allowed}, not {repr(value) if isinstance(value, str) else value_kind(value)}"
+    raise ValueError(msg)
+
+
 def _executable_list(value: object) -> object:
     # A TOML [tool.bmk.nuitka.executables] header makes one table, not a list of them.
     return _list_of(
@@ -121,7 +137,7 @@ def _item_table(value: object) -> object:
     raise ValueError(msg)
 
 
-def _long_problem(arg: str) -> str | None:
+def _long_problem(arg: str, reserved: Mapping[str, str]) -> str | None:
     """Why Nuitka would read the long option ``arg`` as one bmk sets, or None.
 
     Nuitka reads an unambiguous prefix of a long option as that option (its ``_match_long_opt``),
@@ -129,48 +145,50 @@ def _long_problem(arg: str) -> str | None:
     of a reserved name either is that option or one Nuitka refuses as ambiguous.
     """
     name = arg.split("=", 1)[0]
-    if name in _RESERVED_ARGS:
-        return f"{name} is set by bmk ({_RESERVED_ARGS[name]})"
-    meant = [flag for flag in _RESERVED_ARGS if flag.startswith(name)]
+    if name in reserved:
+        return f"{name} is set by bmk ({reserved[name]})"
+    meant = [flag for flag in reserved if flag.startswith(name)]
     if not meant:
         return None
-    return f"{name} abbreviates {' or '.join(meant)}, which is set by bmk ({_RESERVED_ARGS[meant[0]]})"
+    return f"{name} abbreviates {' or '.join(meant)}, which is set by bmk ({reserved[meant[0]]})"
 
 
-def _short_problem(arg: str) -> tuple[str | None, bool]:
+def _short_problem(arg: str, reserved: Mapping[str, str]) -> tuple[str | None, bool]:
     """Why the short options ``arg`` (``-j4``, ``-o``) hold one bmk sets, and whether the next argument is a value."""
     letters = arg[1:]
     for at, letter in enumerate(letters):
         if letter in _RESERVED_SHORT:
             flag = _RESERVED_SHORT[letter]
-            return f"-{letter} is {flag}, which is set by bmk ({_RESERVED_ARGS[flag]})", False
+            return f"-{letter} is {flag}, which is set by bmk ({reserved[flag]})", False
         if letter in _SHORT_WITH_VALUE:
             return None, at == len(letters) - 1
     return None, False
 
 
-def _argument_problem(arg: str) -> tuple[str | None, bool]:
+def _argument_problem(arg: str, reserved: Mapping[str, str]) -> tuple[str | None, bool]:
     """Why ``arg`` cannot go to Nuitka, or None; and whether the next argument is its value."""
     if not arg:
         return "an argument must not be empty", False
     if arg == "--":
         return "-- ends Nuitka's options, so what follows would be read as the file to compile", False
     if arg.startswith("--"):
-        return _long_problem(arg), False
+        return _long_problem(arg, reserved), False
     if arg.startswith("-") and arg != "-":
-        return _short_problem(arg)
+        return _short_problem(arg, reserved)
     return (
         f"{arg!r} is not a flag: Nuitka would read it as the file to compile (write a flag's value as --name=value)",
         False,
     )
 
 
-def _refuse_reserved(args: tuple[str, ...]) -> tuple[str, ...]:
+def _refuse_reserved(args: tuple[str, ...], info: ValidationInfo) -> tuple[str, ...]:
     """``args`` unchanged, or a refusal naming the first argument Nuitka would read as bmk's own.
 
     bmk passes the arguments to Nuitka before its own launcher, so an option bmk sets (or an
-    abbreviation of one), a file to compile, or ``--`` would override what bmk builds.
+    abbreviation of one), a file to compile, or ``--`` would override what bmk builds. Which
+    options those are depends on the table's ``form``, which the loader puts into the context.
     """
+    reserved = _RESERVED_ARGS_FOLDER if info.context == {"form": ExeForm.FOLDER.value} else _RESERVED_ARGS
     if len(args) > MAX_NUITKA_ARGS:
         msg = f"at most {MAX_NUITKA_ARGS} arguments, got {len(args)}"
         raise ValueError(msg)
@@ -179,7 +197,7 @@ def _refuse_reserved(args: tuple[str, ...]) -> tuple[str, ...]:
         if value_next:
             value_next = False
             continue
-        problem, value_next = _argument_problem(arg)
+        problem, value_next = _argument_problem(arg, reserved)
         if problem is not None:
             raise ValueError(problem)
     return args
@@ -196,8 +214,8 @@ class _ExecutableTable(BaseModel):
 
     @field_validator("nuitka_args", mode="after")
     @classmethod
-    def _not_reserved(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        return _refuse_reserved(value)
+    def _not_reserved(cls, value: tuple[str, ...], info: ValidationInfo) -> tuple[str, ...]:
+        return _refuse_reserved(value, info)
 
 
 class _ProjectTable(BaseModel):
@@ -208,6 +226,7 @@ class _ProjectTable(BaseModel):
 
     targets: Annotated[tuple[ExeTarget, ...], BeforeValidator(_target_list), Field(min_length=1)]
     entry: str = ""
+    form: Annotated[ExeForm, BeforeValidator(_form)] = ExeForm.ONEFILE
     executables: Annotated[
         tuple[Annotated[_ExecutableTable, BeforeValidator(_item_table)], ...], BeforeValidator(_executable_list)
     ] = ()
@@ -227,8 +246,8 @@ class _ProjectTable(BaseModel):
 
     @field_validator("nuitka_args", mode="after")
     @classmethod
-    def _not_reserved(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        return _refuse_reserved(value)
+    def _not_reserved(cls, value: tuple[str, ...], info: ValidationInfo) -> tuple[str, ...]:
+        return _refuse_reserved(value, info)
 
     @field_validator("executables", mode="after")
     @classmethod
@@ -286,6 +305,7 @@ class NuitkaProject(BaseModel):
         executables: The executables, in the order listed; at least one.
         nuitka_args: Extra Nuitka arguments for every executable, passed before each one's own.
         include_package_data: Whether bmk adds each entry package's data files to the build.
+        form: Whether an executable is one file or a folder in an archive.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -294,6 +314,7 @@ class NuitkaProject(BaseModel):
     executables: tuple[NuitkaExecutable, ...]
     nuitka_args: tuple[str, ...] = ()
     include_package_data: bool = True
+    form: ExeForm = ExeForm.ONEFILE
 
     def executable(self, entry: str) -> NuitkaExecutable | None:
         """The listed executable whose entry is ``entry``, or None when none is."""
@@ -398,7 +419,8 @@ def load_nuitka_project(tool_bmk: Mapping[str, Any], *, scripts: Mapping[str, st
     if not isinstance(raw, Mapping):
         raise ConfigurationError(f"{_TABLE} must be a table, got {type(raw).__name__}")
     try:
-        table = _ProjectTable.model_validate(dict(cast("Mapping[str, object]", raw)))
+        data = dict(cast("Mapping[str, object]", raw))
+        table = _ProjectTable.model_validate(data, context={"form": data.get("form")})
     except ValidationError as exc:
         problems = "; ".join(
             refusal_line("tool.bmk.nuitka", item, known=_TABLE_KEYS, item_known=_ITEM_KEYS)
@@ -410,6 +432,7 @@ def load_nuitka_project(tool_bmk: Mapping[str, Any], *, scripts: Mapping[str, st
         executables=_executables(table, scripts=scripts),
         nuitka_args=table.nuitka_args,
         include_package_data=table.include_package_data,
+        form=table.form,
     )
 
 

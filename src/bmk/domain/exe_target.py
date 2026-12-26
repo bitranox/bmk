@@ -22,7 +22,7 @@ from __future__ import annotations
 import re
 from typing import NamedTuple, TypeVar
 
-from bmk.domain.enums import ExeArch, ExeOS, LinuxBase
+from bmk.domain.enums import ExeArch, ExeForm, ExeOS, LinuxBase
 
 # ASCII digits and letters only: `\d` and str.isdigit() also accept other scripts' digits,
 # which no manylinux tag or Debian codename holds.
@@ -45,6 +45,10 @@ ENTRY_NAME_MAX = 64
 #: The longest version an executable's files can carry: with the longest name and the longest
 #: suffix, 64 + 105 + 31 = 200, the most ASSET_FILE_PATTERN allows.
 VERSION_NAME_MAX = 200 - ENTRY_NAME_MAX - _ASSET_SUFFIX_MAX
+#: A folder's archive on Linux ends in this; on Windows ``.zip`` is as long as ``.exe``.
+_TARBALL = ".tar.gz"
+#: The longest version of a project whose executables are folders.
+VERSION_NAME_MAX_FOLDER = VERSION_NAME_MAX - len(_TARBALL)
 
 _PartEnum = TypeVar("_PartEnum", ExeOS, ExeArch)
 
@@ -177,7 +181,7 @@ def entry_name_problem(entry: str) -> str | None:
     )
 
 
-def version_name_problem(version: str) -> str | None:
+def version_name_problem(version: str, *, form: ExeForm = ExeForm.ONEFILE) -> str | None:
     """Why ``version`` cannot go into an executable's file names, or None when it can.
 
     A canonical PEP 440 version bmk releases can still hold an epoch's ``!`` or run to any
@@ -186,6 +190,8 @@ def version_name_problem(version: str) -> str | None:
 
     Args:
         version: The project version, already canonical.
+        form: How the executables are delivered; a folder's archive has a longer file name, so
+            its version may be ``VERSION_NAME_MAX_FOLDER`` characters instead of ``VERSION_NAME_MAX``.
 
     Returns:
         None when the version fits every asset name, else the rule it breaks, worded to follow it.
@@ -196,11 +202,12 @@ def version_name_problem(version: str) -> str | None:
         >>> version_name_problem("1!1.2.3").startswith("cannot name an executable's files")
         True
     """
-    if len(version) <= VERSION_NAME_MAX and _NAME_PART.fullmatch(version) is not None:
+    longest = VERSION_NAME_MAX_FOLDER if form is ExeForm.FOLDER else VERSION_NAME_MAX
+    if len(version) <= longest and _NAME_PART.fullmatch(version) is not None:
         return None
     return (
         "cannot name an executable's files: it must start with a letter or digit, hold only "
-        f"letters, digits and . _ + - (an epoch's ! is none of them), and be at most {VERSION_NAME_MAX} characters"
+        f"letters, digits and . _ + - (an epoch's ! is none of them), and be at most {longest} characters"
     )
 
 
@@ -228,19 +235,52 @@ def asset_name(entry: str, version: str, target: ExeTarget, *, glibc: str | None
         >>> asset_name("mytool", "1.2.3", ExeTarget.parse("linux-x86_64-debian"), glibc="2.41", dirty=False)
         'mytool-1.2.3-linux-x86_64-glibc2.41'
     """
+    stem = _asset_stem(entry, version, target, glibc=glibc, dirty=dirty)
+    suffix = ".exe" if target.os is ExeOS.WINDOWS else ""
+    return _plain_file_name(stem + suffix, entry=entry, version=version, form=ExeForm.ONEFILE)
+
+
+def folder_asset_name(entry: str, version: str, target: ExeTarget, *, glibc: str | None, dirty: bool) -> str:
+    """The file name the archive of an executable's folder is uploaded under.
+
+    Args:
+        entry: The console script the executable runs, which names it.
+        version: The project version.
+        target: The target it was built for.
+        glibc: The glibc version the Linux build container had (``2.28``); None on Windows.
+        dirty: True when the build came from a working tree with uncommitted changes.
+
+    Returns:
+        The name :func:`asset_name` gives, ending in ``.zip`` on Windows, which opens one without
+        extra software, and in ``.tar.gz`` on Linux, where a zip can lose the executable bit.
+
+    Raises:
+        ExeTargetError: As for :func:`asset_name`.
+
+    Example:
+        >>> folder_asset_name("mytool", "1.2.3", ExeTarget.parse("windows-x86_64"), glibc=None, dirty=False)
+        'mytool-1.2.3-windows-x86_64.zip'
+    """
+    stem = _asset_stem(entry, version, target, glibc=glibc, dirty=dirty)
+    suffix = ".zip" if target.os is ExeOS.WINDOWS else _TARBALL
+    return _plain_file_name(stem + suffix, entry=entry, version=version, form=ExeForm.FOLDER)
+
+
+def _asset_stem(entry: str, version: str, target: ExeTarget, *, glibc: str | None, dirty: bool) -> str:
+    """An asset's name without its ending: what it is, its version and where it runs."""
     stem = f"{entry}-{version}{'+dirty' if dirty else ''}-{target.os.value}-{target.arch.value}"
     if target.os is ExeOS.WINDOWS:
         if glibc is not None:
             raise ExeTargetError(f"target {target.name!r}: a windows asset takes no glibc, got {glibc!r}")
-        return _plain_file_name(f"{stem}.exe", entry=entry, version=version)
+        return stem
     if glibc is None or _GLIBC.fullmatch(glibc) is None:
         raise ExeTargetError(f"target {target.name!r}: the build reported no readable glibc version ({glibc!r})")
-    return _plain_file_name(f"{stem}-glibc{glibc}", entry=entry, version=version)
+    return f"{stem}-glibc{glibc}"
 
 
-def _plain_file_name(name: str, *, entry: str, version: str) -> str:
+def _plain_file_name(name: str, *, entry: str, version: str, form: ExeForm) -> str:
     """``name``, once it is a plain file name: it becomes a path under the output directory."""
-    parts_ok = entry_name_problem(entry) is None and version_name_problem(version) is None
+    parts_ok = entry_name_problem(entry) is None and version_name_problem(version, form=form) is None
     if not parts_ok or _ASSET_FILE.fullmatch(name) is None:
         raise ExeTargetError(f"{name!r} is not a plain file name (entry {entry!r}, version {version!r})")
     return name
@@ -250,9 +290,11 @@ __all__ = [
     "ASSET_FILE_PATTERN",
     "ENTRY_NAME_MAX",
     "VERSION_NAME_MAX",
+    "VERSION_NAME_MAX_FOLDER",
     "ExeTarget",
     "ExeTargetError",
     "asset_name",
     "entry_name_problem",
+    "folder_asset_name",
     "version_name_problem",
 ]
