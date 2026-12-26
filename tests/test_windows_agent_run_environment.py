@@ -14,25 +14,18 @@ one per run tripped the too_slow health check in a different property test each 
 
 from __future__ import annotations
 
-import re
-import shutil
-import subprocess
 import sys
 from typing import TYPE_CHECKING
 
 import pytest
-
-from bmk.adapters.stagerunner.windows.ssh_runner import AGENT_SCRIPT
+from pwsh_driver import PWSH, agent_function, start_pwsh
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-_PWSH = shutil.which("pwsh")
-_DEADLINE_SECONDS = 60.0
-
 pytestmark = [
     pytest.mark.os_agnostic,
-    pytest.mark.skipif(_PWSH is None, reason="pwsh is not installed"),
+    pytest.mark.skipif(PWSH is None, reason="pwsh is not installed"),
 ]
 
 #: Imports the module twice in two children, the way a suite starts one CLI child after another.
@@ -65,29 +58,16 @@ draw()
 
 def _run_environment(tmp_path: Path) -> tuple[Path, Path, str]:
     """Run the agent's own ``Initialize-RunEnvironment``, then two Python children; return the dirs and output."""
-    found = re.search(
-        r"^function Initialize-RunEnvironment \{.*?^\}$", AGENT_SCRIPT.read_text(encoding="utf-8"), re.M | re.S
-    )
-    assert found is not None, "agent.ps1 no longer defines Initialize-RunEnvironment"
-    driver = tmp_path / "env_driver.ps1"
-    driver.write_text(found.group(0) + "\n" + _DRIVER_TAIL, encoding="utf-8")
     source = tmp_path / "share"
     source.mkdir()
     (source / "probe_module.py").write_text("VALUE = 1\n", encoding="utf-8")
     (source / "probe_hypothesis.py").write_text(_HYPOTHESIS_PROBE, encoding="utf-8")
     pyc = tmp_path / "venv.pyc"
-    assert _PWSH is not None
-    command = [_PWSH, "-NoProfile", "-NonInteractive", "-File", str(driver)]
-    result = subprocess.run(
-        [*command, str(tmp_path / "run"), str(pyc), str(source), sys.executable, str(tmp_path / "venv.hypothesis")],
-        capture_output=True,
-        timeout=_DEADLINE_SECONDS,
-        check=False,
-        encoding="utf-8",
-        errors="replace",
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    return source, pyc, result.stdout
+    script = agent_function("Initialize-RunEnvironment") + "\n" + _DRIVER_TAIL
+    arguments = (str(tmp_path / "run"), str(pyc), str(source), sys.executable, str(tmp_path / "venv.hypothesis"))
+    run = start_pwsh(script, *arguments, log=tmp_path / "environment.log")
+    assert run.finish() == 0, run.output()
+    return source, pyc, run.output()
 
 
 def test_a_child_writes_its_bytecode_to_the_given_cache_for_the_next_child(tmp_path: Path) -> None:

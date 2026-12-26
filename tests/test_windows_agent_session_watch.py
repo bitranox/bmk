@@ -8,21 +8,18 @@ that was running to end and the agent's own cleanup to follow.
 
 from __future__ import annotations
 
-import re
 import shutil
 import subprocess
 import sys
 from typing import TYPE_CHECKING
 
 import pytest
-
-from bmk.adapters.stagerunner.windows.ssh_runner import AGENT_SCRIPT
+from pwsh_driver import DEADLINE_SECONDS, agent_function
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 _POWERSHELL = shutil.which("powershell")
-_DEADLINE_SECONDS = 60.0
 
 pytestmark = [
     pytest.mark.os_windows,
@@ -42,11 +39,8 @@ exit 0
 
 
 def test_the_running_step_ends_with_the_session_and_the_agent_cleans_up(tmp_path: Path) -> None:
-    text = AGENT_SCRIPT.read_text(encoding="utf-8")
-    found = re.search(r"^function Invoke-SessionWatch \{.*?^\}$", text, re.M | re.S)
-    assert found is not None, "agent.ps1 no longer defines Invoke-SessionWatch"
     driver = tmp_path / "watch_driver.ps1"
-    driver.write_text(found.group(0) + "\n" + _DRIVER_TAIL, encoding="utf-8")
+    driver.write_text(agent_function("Invoke-SessionWatch") + "\n" + _DRIVER_TAIL, encoding="utf-8")
     assert _POWERSHELL is not None
     command = [_POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(driver)]
     session = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
@@ -59,7 +53,7 @@ def test_the_running_step_ends_with_the_session_and_the_agent_cleans_up(tmp_path
             assert agent.stdout.readline().strip() == "RUNNING"
             session.kill()
             session.wait()
-            out, _ = agent.communicate(timeout=_DEADLINE_SECONDS)
+            out, _ = agent.communicate(timeout=DEADLINE_SECONDS)
         finally:
             agent.kill()
             agent.wait()
