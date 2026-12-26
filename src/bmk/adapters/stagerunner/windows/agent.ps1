@@ -22,8 +22,8 @@
     project's git directory is copied into the run directory, compiled there with Nuitka and
     MSVC, the executable is run once with --version and copied to the request's output
     directory on the share; with a `folder` in the request the build is a folder instead,
-    copied back as one zip after its program ran from an unpacked copy too. A result of stage
-    `copy` with rc 0 is success.
+    packed as one zip before its program runs, once, from an unpacked copy, and the zip is
+    copied. A result of stage `copy` with rc 0 is success.
 
     Output: uv's and pytest's lines are streamed as they come, then exactly one line
     `BMK-WINDOWS-RESULT <base64 of UTF-8 JSON>` carrying {stage, rc, detail}. The result
@@ -391,19 +391,20 @@ function Invoke-Build {
     if (-not (Test-Path -LiteralPath $exe)) {
         return @{ stage = 'build'; rc = 1; detail = "nuitka wrote no $exe" }
     }
-    $rc = Invoke-Streamed -FilePath $exe -ArgumentList @('--version')
-    if ($rc -ne 0) {
-        return @{ stage = 'smoke'; rc = $rc; detail = "$exeName --version exited $rc" }
-    }
     $result = $exe
-    if ($Request.folder) {
+    if (-not $Request.folder) {
+        $rc = Invoke-Streamed -FilePath $exe -ArgumentList @('--version')
+        if ($rc -ne 0) {
+            return @{ stage = 'smoke'; rc = $rc; detail = "$exeName --version exited $rc" }
+        }
+    } else {
         $result = Join-Path $RunDir ($Request.name + '.zip')
         $packDir = Join-Path $RunDir 'pack'
         $folder = Join-Path $packDir $Request.folder
         try {
             $null = New-Item -ItemType Directory -Force -Path $packDir
-            # Copied, not renamed: a virus scanner can still hold a file of the program that just
-            # ran, which blocks a rename of its folder but not a read.
+            # Copied, not renamed: a virus scanner can still hold a file that was just
+            # written, which blocks a rename of its folder but not a read.
             Copy-Item -LiteralPath $exeDir -Destination $folder -Recurse
         } catch {
             return @{ stage = 'build'; rc = 1; detail = "copying the built folder to $folder failed: $($_.Exception.Message)" }
@@ -414,14 +415,20 @@ function Invoke-Build {
         if ($rc -ne 0) {
             return @{ stage = 'build'; rc = $rc; detail = "packing $($Request.folder) exited $rc" }
         }
-        # The zip is what people get, so the program has to start from an unpacked copy as well.
+        # The zip is what people get, so its unpacked copy is what has to start, in its own folder.
+        # Not the build folder: what a first start writes beside the program would be packed.
         $unpackDir = Join-Path $RunDir 'unpacked'
         $rc = Invoke-Streamed -FilePath $python -ArgumentList @('-I', '-m', 'zipfile', '-e', $result, $unpackDir)
         if ($rc -ne 0) {
             return @{ stage = 'build'; rc = $rc; detail = "unpacking $($Request.name).zip exited $rc" }
         }
-        $unpacked = Join-Path (Join-Path $unpackDir $Request.folder) $exeName
-        $rc = Invoke-Streamed -FilePath $unpacked -ArgumentList @('--version')
+        $unpacked = Join-Path $unpackDir $Request.folder
+        try {
+            Set-Location -LiteralPath $unpacked
+            $rc = Invoke-Streamed -FilePath (Join-Path $unpacked $exeName) -ArgumentList @('--version')
+        } finally {
+            Set-Location -LiteralPath $src
+        }
         if ($rc -ne 0) {
             return @{ stage = 'smoke'; rc = $rc; detail = "$exeName --version from the unpacked zip exited $rc" }
         }

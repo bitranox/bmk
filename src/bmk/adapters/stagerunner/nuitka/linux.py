@@ -6,7 +6,7 @@ for the newest Debian stable. The project is mounted read-only; ``linux_build.sh
 to this module) copies it inside, syncs a venv from ``uv.lock`` with bmk's own uv binary, runs
 Nuitka, smoke-tests the result with ``--version``, reads the glibc the container really has, and
 copies the binary, or the tarball of a folder build, to the mounted output directory. Its last line
-is the verdict.
+is the verdict; a folder build that fails names the step it failed at.
 
 The build log streams to the caller's sink as it comes; only its last lines are kept, so memory
 does not grow with a long build. The container runs under a known name and is removed after the
@@ -61,6 +61,9 @@ BUILD_SCRIPT = Path(__file__).resolve().parent / "linux_build.sh"
 
 # The verdict is the script's LAST line; a file name with a path separator is never one of ours.
 _RESULT = re.compile(r"BMK_NUITKA_RESULT glibc=([0-9]+\.[0-9]+) file=([A-Za-z0-9._+-]+)")
+# How a folder build says what went wrong. Its place in the log is free: tar's own message comes over
+# stderr and can arrive after it.
+_FAILED = re.compile(r"BMK_NUITKA_FAILED (.+)")
 _TAIL_LINES = 40
 _REMOVE_TIMEOUT_SECONDS = 60
 _NO_RESULT = "the build ended without a result line"
@@ -182,12 +185,18 @@ def parse_result(line: str) -> tuple[str, str] | None:
 
 @dataclass
 class _Log:
-    """Streams the build log to the sink and keeps only its last lines."""
+    """Streams the build log to the sink and keeps only its last lines, and what a folder build says failed."""
 
     sink: OutputSink
     tail: collections.deque[str]
+    names_failure: bool
+    failure: str = ""
 
     def __call__(self, line: str) -> None:
+        failed = _FAILED.fullmatch(line) if self.names_failure else None
+        if failed is not None:
+            self.failure = failed.group(1)
+            return
         self.tail.append(line)
         if parse_result(line) is None:
             self.sink.write(f"{line}\n")
@@ -218,11 +227,13 @@ def build_linux(
     request.out_dir.mkdir(parents=True, exist_ok=True)
     binary = request.out_dir / request.file
     binary.unlink(missing_ok=True)
-    log = _Log(sink, collections.deque(maxlen=_TAIL_LINES))
+    log = _Log(sink, collections.deque(maxlen=_TAIL_LINES), names_failure=bool(request.folder))
     ended = run(argv, container=request.container, timeout=settings.timeout_seconds, on_line=log)
     tail = tuple(log.tail)
     verdict = _last_line_result(tail)
     problem = _problem(ended, verdict, request, settings)
+    if ended.rc != 0 and not ended.timed_out and log.failure:
+        problem = f"{log.failure} ({problem})"
     if problem or verdict is None:
         return BuildResult(ok=False, problem=problem or _NO_RESULT, tail=tail)
     size, sha256 = measure(binary)

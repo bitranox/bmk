@@ -356,9 +356,10 @@ version in its name, so a new version never mixes with an old one:
 | `mytool-1.2.3-linux-x86_64-glibc2.28.tar.gz` | `mytool-1.2.3/mytool.bin` |
 
 On Linux the program ends in `.bin`, because the data files of a package `mytool` lie in a folder
-`mytool` beside it and one folder cannot hold two entries of that name. bmk runs `--version` twice:
-in the build folder and from an unpacked copy of the finished archive. With several `executables`
-each gets its own archive. A version may have at most 98 characters (105 with `onefile`).
+`mytool` beside it and one folder cannot hold two entries of that name. bmk runs
+`--version` from an unpacked copy of the finished archive, never in the build folder. With several
+`executables` each gets its own archive. A version may have at most 98 characters (105 with
+`onefile`).
 
 Unlike the rest of this page, this table is strict: an unknown or misspelt key, a malformed value
 or an unknown target is refused (`bmk build-exe` exits 78, `make release` stops before it pushes)

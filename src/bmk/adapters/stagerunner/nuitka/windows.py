@@ -5,7 +5,8 @@ way: the agent is copied over scp, run over ssh, and given the share password an
 stdin. The source is a staged copy below the project's git directory on the share; the agent
 copies it to its own disk, compiles it with Nuitka and MSVC, runs the executable once with
 ``--version`` and copies it back to the output directory, which this machine reads through its
-own mount of the same share.
+own mount of the same share. For a folder build the agent packs the folder as one zip first, runs
+the executable of an unpacked copy, and copies the zip back.
 
 Contents:
     * :class:`WindowsBuildRequest` - one target's build.

@@ -8,6 +8,9 @@
 #   sh /bmk/linux_build.sh <python> <name> <module:function> <nuitka requirement> [nuitka args...]
 # The last line of a successful run is the one bmk parses:
 #   BMK_NUITKA_RESULT glibc=<X.Y> file=<name or name.tar.gz>
+# A folder build that fails after its setup ends with the line that says at which step:
+#   BMK_NUITKA_FAILED <what went wrong>
+# Both start on a new line of their own: the program's output may end without one.
 # Everything else on stdout and stderr is the build log, shown when the build fails.
 set -eu
 
@@ -20,7 +23,7 @@ shift 4
 uv=/usr/local/bin/bmk-uv
 export UV_CACHE_DIR=/tmp/uvcache UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 
-# The Debian python images have no C compiler; Nuitka needs one, and patchelf for onefile.
+# The Debian python images have no C compiler; Nuitka needs one, and patchelf for both forms.
 if ! command -v gcc >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
     apt-get update -qq >/dev/null
     apt-get install -y -qq gcc patchelf >/dev/null
@@ -52,10 +55,21 @@ module=${entry%%:*}
 func=${entry#*:}
 printf 'import sys\nfrom %s import %s\nsys.exit(%s())\n' "$module" "$func" "$func" >/tmp/launcher.py
 
+# What is wrong when the script ends here; empty while bmk has only the exit code to report.
+failure=
+name_failure() {
+    status=$?
+    if [ "$status" -ne 0 ] && [ -n "$failure" ]; then
+        printf '\nBMK_NUITKA_FAILED %s\n' "$failure"
+    fi
+}
+trap name_failure EXIT
+
 mode=onefile
 program=$name
 if [ -n "${BMK_FOLDER:-}" ]; then
     mode=standalone
+    failure="Nuitka failed"
     # Not plain <name>: a package's data files go into a folder named like the package, which is
     # usually the program's name too, and Nuitka refuses a program and a folder of one name.
     program=$name.bin
@@ -65,14 +79,20 @@ fi
 
 if [ -n "${BMK_FOLDER:-}" ]; then
     # Nuitka names its folder after the script it compiled, launcher.py.
-    /tmp/build/launcher.dist/"$program" --version
+    failure="Nuitka wrote no $program"
+    [ -f /tmp/build/launcher.dist/"$program" ]
     file=$name.tar.gz
+    failure="packing $BMK_FOLDER failed"
     mkdir /tmp/pack /tmp/unpacked
     mv /tmp/build/launcher.dist /tmp/pack/"$BMK_FOLDER"
     tar -C /tmp/pack --owner=0 --group=0 --numeric-owner -czf /tmp/"$file" "$BMK_FOLDER"
-    # The archive is what people get, so the program has to start from an unpacked copy as well.
+    # The archive is what people get, so its unpacked copy is what has to start, in its own
+    # folder. Not the build folder: what a first start writes beside the program would be packed.
+    failure="unpacking $file failed"
     tar -C /tmp/unpacked -xzf /tmp/"$file"
-    /tmp/unpacked/"$BMK_FOLDER"/"$program" --version
+    failure="$program --version from the unpacked $file failed"
+    (cd /tmp/unpacked/"$BMK_FOLDER" && ./"$program" --version)
+    failure=
     built=/tmp/$file
 else
     /tmp/build/"$name" --version
@@ -80,9 +100,12 @@ else
     built=/tmp/build/$name
 fi
 glibc=$(/tmp/venv/bin/python -c 'import os; print(os.confstr("CS_GNU_LIBC_VERSION").split()[-1])')
+if [ -n "${BMK_FOLDER:-}" ]; then
+    failure="copying $file to the output directory failed"
+fi
 cp "$built" /out/"$file"
 # The container runs as root (apt-get needs it); hand the file back to whoever asked for it.
 if [ -n "${BMK_OWNER:-}" ]; then
     chown "$BMK_OWNER" /out/"$file"
 fi
-echo "BMK_NUITKA_RESULT glibc=$glibc file=$file"
+printf '\nBMK_NUITKA_RESULT glibc=%s file=%s\n' "$glibc" "$file"

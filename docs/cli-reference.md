@@ -229,7 +229,7 @@ reaches older distributions and a Debian build the newest. Each Linux target run
 container: the project's files (tracked plus untracked-not-ignored, as they are in the working
 tree) are copied in, a venv is synced from `uv.lock` (`uv sync --frozen --no-dev`, or a plain
 install when there is no lock), Nuitka compiles, and the result must answer
-`--version` before it counts (a folder once more from an unpacked copy of its archive).
+`--version` before it counts (for a folder, from an unpacked copy of its archive).
 The glibc in the file name is read inside the container. The Windows target goes through the same share and agent as [test-windows](#test-windows) and is smoke-tested
 the same way on the Windows host. A window program (`--windows-console-mode=disable`) gets the same
 smoke test, so it must exit 0 on `--version` without a console.

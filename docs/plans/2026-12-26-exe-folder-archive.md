@@ -30,8 +30,9 @@ it needs. `SHA256SUMS`, `release.json` and the upload treat the archive like any
    by many Linux tools loses the executable bit; a tar keeps it, and symbolic links too.
 3. **The version is in the top folder's name**, so a new version unpacked beside an old one never
    mixes with its files.
-4. **The archive is tested, not only the build.** The build host unpacks the finished archive into an
-   empty folder and runs `--version` from there.
+4. **The archive is tested, not the build folder.** The build host unpacks the finished archive into an
+   empty folder and runs `--version` from there. The program does not run before it is packed: what
+   it writes beside itself on its first start would end up in the archive.
 5. **The archive is made on the build host**, by the build Python's own `zipfile` module (run with
    `-I`) or by `tar`. The unit that crosses the share, goes into the cache and is measured stays one file.
 6. **The cache key names the form only when it is `folder`**, so no cached onefile build is rebuilt.
@@ -46,6 +47,9 @@ it needs. `SHA256SUMS`, `release.json` and the upload treat the archive like any
     a program named like the package whose data files it ships, Nuitka stops with "data file to be
     placed in distribution as 'mytool' conflicts with executable 'mytool'". `.bin` is Nuitka's own
     default ending.
+11. **The archive's name comes from its own function, `folder_asset_name`**, not from a `form`
+    parameter of `asset_name`: that one already has five parameters, the most the lint rule PLR0913
+    allows here.
 
 ## What can go wrong, and what happens
 
@@ -54,7 +58,7 @@ it needs. `SHA256SUMS`, `release.json` and the upload treat the archive like any
 | `form` misspelt, or not a string                             | refused before anything builds, exit 78, naming the two values        |
 | Nuitka ends with 0 but there is no program in its folder     | the target fails and names the missing file                           |
 | Packing or unpacking fails (disk full)                       | the target fails with the step's name and the log's last lines        |
-| The program starts in the build folder but not when unpacked | the target fails at the `--version` step                              |
+| The program does not start from the unpacked archive         | the target fails at the `--version` step                              |
 | An archive from an earlier build lies in the output folder   | removed first, as with onefile                                        |
 | `form` changed between two builds of the same commit         | impossible for a clean tree (the file is part of it); the key differs |
 | A virus scanner holds a new file open on Windows             | the folder is copied under its final name, not renamed                |

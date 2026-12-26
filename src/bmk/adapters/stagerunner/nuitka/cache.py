@@ -5,16 +5,16 @@ refused push, a failed upload) and runs again on the same commit, the builds com
 Only a clean tree is cached: its tree hash names the content exactly, while a dirty tree's
 content has no name. The key also covers every setting that shapes a binary (the build Python,
 the Nuitka specifier, the base images, the executable's name, its entry point, the extra Nuitka
-arguments), so changing one of them builds afresh. The name is in the key because each build is
-given it as the output file name, which Nuitka writes into a Windows executable's version
-resources when a version-info flag is given, so two executables of one entry point are two
-different binaries.
+arguments, a folder instead of one file), so changing one of them builds afresh. The name is in
+the key because each build is given it as the output file name, which Nuitka writes into a Windows
+executable's version resources when a version-info flag is given, so two executables of one entry
+point are two different binaries.
 
-Layout: ``<cache root>/<tree hash prefix>-<settings digest>/<target>/`` holds the binary and its
-``facts.json``, written last, so an entry a crash cut short has no facts and reads as a miss. A
-hit is measured again and used only when its size and SHA-256 still match the facts. A tree has
-one entry per executable and per value of bmk's ``[nuitka]`` settings, so changing a setting adds
-entries beside the old ones; pruning keeps every entry of the trees used last, so a re-run
+Layout: ``<cache root>/<tree hash prefix>-<settings digest>/<target>/`` holds the binary, or the
+archive of a folder build, and its ``facts.json``, written last, so an entry a crash cut short has
+no facts and reads as a miss. A hit is measured again and used only when its size and SHA-256
+still match the facts. A tree has one entry per executable and per value of bmk's ``[nuitka]``
+settings, so changing a setting adds entries beside the old ones; pruning keeps every entry of the trees used last, so a re-run
 of the same commit finds every executable it built. Commits with the same tree share its entries,
 and a hit counts as use.
 

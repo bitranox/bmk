@@ -10,8 +10,13 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 - `form = "folder"` in `[tool.bmk.nuitka]`: `make build-exe` and `make release` then build a folder
   with the program and its libraries instead of a single file, packed as one `.zip` (Windows) or
-  `.tar.gz` (Linux). The program starts without unpacking itself first. bmk also runs it from an
+  `.tar.gz` (Linux). The program starts without unpacking itself first. bmk runs it from an
   unpacked copy of the archive before the build counts. The default stays `"onefile"`.
+
+### Fixed
+
+- A Linux executable whose `--version` output has no final newline no longer fails its build with
+  "the build ended without a result line".
 
 ## [3.43.1] - 2026-12-25
 
