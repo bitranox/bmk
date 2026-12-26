@@ -29,6 +29,7 @@ from lib_layered_config import Config
 from uv_stub import StubUv
 
 from bmk.adapters.stagerunner.helpers._parallel import WORKERS_ENV
+from bmk.adapters.stagerunner.output_format_env import OUTPUT_FORMAT_VARIABLE
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
@@ -224,6 +225,17 @@ def deterministic_cli_output(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rich_click.rich_click, "WIDTH", _CLI_OUTPUT_WIDTH)
     monkeypatch.setattr(rich_click.rich_click, "MAX_WIDTH", _CLI_OUTPUT_WIDTH)
     monkeypatch.delenv("FORCE_COLOR", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def default_output_format(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start every test with bmk's own default output format, whatever format runs the suite.
+
+    ``make test-human`` hands ``BMK_OUTPUT_FORMAT=text`` to this pytest. A stage then streams its
+    output past the ``CliRunner``, so a test reading a stage's line from the result would find it
+    under ``make test`` only. A test about the format sets the variable itself.
+    """
+    monkeypatch.delenv(OUTPUT_FORMAT_VARIABLE, raising=False)
 
 
 @pytest.fixture(autouse=True)
