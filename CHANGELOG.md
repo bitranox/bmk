@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [3.44.0] - 2026-12-27
+
 ### Added
 
 - `form = "folder"` in `[tool.bmk.nuitka]`: `make build-exe` and `make release` then build a folder
@@ -17,6 +19,10 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 - A Linux executable whose `--version` output has no final newline no longer fails its build with
   "the build ended without a result line".
+
+### Changed
+
+- Runtime dependency floors raised: filelock >=4.6.2 -> >=4.7.0 (Python 3.11 and newer).
 
 ## [3.43.1] - 2026-12-25
 
